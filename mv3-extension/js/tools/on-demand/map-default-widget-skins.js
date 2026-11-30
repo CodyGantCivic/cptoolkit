@@ -42,8 +42,9 @@
   }
 
   // Group the theme's container styles by container. A container that has had
-  // a Wrapper added has more than one entry (Wrapper and Inner) sharing one
-  // container ID; all of them are updated together.
+  // a Wrapper added has two entries sharing one container ID, told apart by
+  // WrapperDepth (0 = Wrapper, 1 = Inner). Only the Wrapper has the Default
+  // Widget Skin setting, so that is the entry that is read and updated.
   function getContainers(skins) {
     var structure = (DesignCenter.structureJSON && DesignCenter.structureJSON.ContentContainers) || [];
     var byId = {};
@@ -83,13 +84,15 @@
     });
 
     list.forEach(function(g) {
+      g.skinEntries = g.entries.filter(function(e) { return !e.WrapperDepth; });
+      if (!g.skinEntries.length) g.skinEntries = g.entries;
       var current = '';
-      g.entries.forEach(function(e) {
+      g.skinEntries.forEach(function(e) {
         var v = e.DefaultWidgetSkinID;
         if (!current && v && skinIds[String(v)]) current = String(v);
       });
       g.currentValue = current;
-      var hasAnySkin = g.entries.some(function(e) { return !!e.DefaultWidgetSkinID; });
+      var hasAnySkin = g.skinEntries.some(function(e) { return !!e.DefaultWidgetSkinID; });
       g.likelyContent = !haveTypes || hasAnySkin ||
         (g.type !== undefined && !!contentTypes[String(g.type)]);
     });
@@ -283,7 +286,7 @@
       var modified = DesignCenter.recordStatus && DesignCenter.recordStatus.Modified;
       changes.forEach(function(change) {
         var skinId = change.value === '' ? 0 : parseInt(change.value, 10);
-        change.group.entries.forEach(function(entry) {
+        change.group.skinEntries.forEach(function(entry) {
           entry.DefaultWidgetSkinID = skinId;
           if (modified !== undefined) entry.RecordStatus = modified;
         });
