@@ -368,8 +368,11 @@
       FontColor: getColor(8),
       HoverBackgroundColor: getColor(9),
       HoverFontColor: getColor(6),
-      LinkNormalUnderlined: false,
-      LinkHoverUnderlined: true,
+      // Menu entries use NormalUnderline / HoverUnderline. (LinkNormalUnderlined
+      // and LinkHoverUnderlined are Site Style keys and do not exist here, so
+      // they were silently skipped and the dropdown never got its hover underline.)
+      NormalUnderline: false,
+      HoverUnderline: true,
       ...getSpacingValues("Padding", [0.5, 1])
     };
 
