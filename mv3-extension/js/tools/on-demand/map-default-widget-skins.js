@@ -15,14 +15,12 @@
   var OVERLAY_ID = 'cp-dws-overlay';
   var STYLE_ID = 'cp-dws-style';
 
-  // Containers that are known to take a Default Widget Skin. Used only to work
-  // out which container "type" in the theme data means "holds widgets", so the
-  // list can hide structural wrappers by default ("Show all containers" reveals
-  // everything).
+  // Containers that always hold widgets. Used only to work out which container
+  // "type" in the theme data means "holds widgets", so structural containers
+  // (which cannot take a skin) are left out of the list.
   var KNOWN_CONTENT_CONTAINERS = [
     'megaMenu', 'featureColumn', 'moduleContent', 'gbsTS', 'socialsTS',
-    'footerTS', 'poweredByTS', 'sidebarContainer1TS', 'sidebarContainer2TS',
-    'searchTS', 'bannerContentTS'
+    'footerTS', 'poweredByTS', 'sidebarContainer1TS', 'sidebarContainer2TS'
   ];
 
   function escapeHtml(value) {
@@ -96,6 +94,7 @@
         (g.type !== undefined && !!contentTypes[String(g.type)]);
     });
 
+    list = list.filter(function(g) { return g.likelyContent; });
     list.sort(function(a, b) {
       return a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1;
     });
@@ -108,12 +107,9 @@
     }).join('');
 
     return containers.map(function(g, i) {
-      var meta = g.entries.length > 1 ? 'Wrapper and Inner (' + g.entries.length + ' entries)' : '';
-      var hidden = g.likelyContent ? '' : ' dws-structural';
-      return '<div class="dws-row' + hidden + '" data-index="' + i + '"' + (g.likelyContent ? '' : ' style="display:none;"') + '>' +
+      return '<div class="dws-row" data-index="' + i + '">' +
         '<div class="dws-row-info">' +
           '<label class="dws-row-name" for="dws-select-' + i + '">' + escapeHtml(g.name) + '</label>' +
-          (meta ? '<div class="dws-row-meta">' + escapeHtml(meta) + '</div>' : '') +
         '</div>' +
         '<div class="dws-row-arrow" aria-hidden="true">&rarr;</div>' +
         '<div class="dws-row-target">' +
@@ -145,7 +141,6 @@
       '.dws-bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; gap: 12px; }' +
       '.dws-summary { font-size: 13px; color: #666; font-weight: 500; }' +
       '.dws-summary .dws-missing-count { color: #c62828; font-weight: 600; }' +
-      '.dws-show-all { font-size: 12px; color: #333; display: flex; align-items: center; gap: 6px; cursor: pointer; }' +
       '.dws-rows { display: flex; flex-direction: column; gap: 6px; }' +
       '.dws-colhead { display: flex; gap: 12px; padding: 0 14px 4px; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: #888; }' +
       '.dws-colhead span:first-child { flex: 1; }' +
@@ -155,7 +150,6 @@
       '.dws-row.dws-saved { border-color: #4CAF50; background: #f1f8e9; }' +
       '.dws-row-info { flex: 1; min-width: 0; }' +
       '.dws-row-name { font-size: 14px; font-weight: 500; color: #333; word-break: break-word; }' +
-      '.dws-row-meta { font-size: 11px; color: #888; margin-top: 2px; }' +
       '.dws-row-arrow { font-size: 18px; color: #aaa; flex-shrink: 0; }' +
       '.dws-row-target { flex-shrink: 0; width: 260px; display: flex; align-items: center; gap: 8px; }' +
       '.dws-select { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid #ccc; border-radius: 4px; font-size: 13px; background: #fff; color: #333; cursor: pointer; }' +
@@ -211,7 +205,6 @@
         '<p class="dws-intro">Pick the default widget skin for each container. Containers with no skin set are highlighted in red. Only the containers you change are updated when you save.</p>' +
         '<div class="dws-bar">' +
           '<div class="dws-summary" aria-live="polite"></div>' +
-          '<label class="dws-show-all"><input type="checkbox" class="dws-show-all-check"> Show all containers</label>' +
         '</div>' +
         '<div class="dws-colhead"><span>Container</span><span>Default widget skin</span></div>' +
         '<div class="dws-rows">' + buildRows(containers, skins) + '</div>';
@@ -252,16 +245,13 @@
     });
 
     function refresh() {
-      var visible = 0;
+      var visible = rows.length;
       var missing = 0;
       rows.forEach(function(row) {
         var sel = row.querySelector('.dws-select');
         var isMissing = sel.value === '';
         row.classList.toggle('dws-is-missing', isMissing);
-        if (row.style.display !== 'none') {
-          visible++;
-          if (isMissing) missing++;
-        }
+        if (isMissing) missing++;
       });
       var summary = overlay.querySelector('.dws-summary');
       if (summary) {
@@ -270,17 +260,6 @@
       }
     }
 
-    var showAll = overlay.querySelector('.dws-show-all-check');
-    if (showAll) {
-      showAll.addEventListener('change', function() {
-        rows.forEach(function(row) {
-          if (row.classList.contains('dws-structural')) {
-            row.style.display = showAll.checked ? '' : 'none';
-          }
-        });
-        refresh();
-      });
-    }
     rows.forEach(function(row) {
       row.querySelector('.dws-select').addEventListener('change', refresh);
     });
