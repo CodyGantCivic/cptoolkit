@@ -450,12 +450,6 @@ padding-right: 10px;
     }
   }
 
-  // Structural wrapper containers may not have a Default Widget Skin field;
-  // only include the value when the container actually has one.
-  function skinIfSupported(item, skinId) {
-    return "DefaultWidgetSkinID" in item ? { DefaultWidgetSkinID: skinId } : {};
-  }
-
   function setupContainerStyles() {
     function itemIsContainer(item, id) {
       return item.ContentContainerID === jQ(`${id} > .contentContainerID`).text();
@@ -486,23 +480,12 @@ padding-right: 10px;
       } else if (itemIsContainer(item, "#bannerContentTS")) {
         cs[i] = copyStyles(item, {
           MiscellaneousStyles: "min-height: 220px;",
-          ...skinIfSupported(item, skinMap.Default.skinIDs[0] || 0),
+          DefaultWidgetSkinID: skinMap.Default.skinIDs[0] || 0,
           ...getSpacingValues("Padding", [1, null])
-        });
-      } else if (itemIsContainer(item, "#contentTS")) {
-        // The widget container inside #bannerContentTS (the wrapper itself
-        // is structural and may not offer a Default Widget Skin).
-        cs[i] = copyStyles(item, {
-          DefaultWidgetSkinID: skinMap.Default.skinIDs[0] || 0
         });
       } else if (itemIsContainer(item, "#searchTS")) {
         cs[i] = copyStyles(item, {
           MiscellaneousStyles: "max-width: 415px;",
-          ...skinIfSupported(item, skinMap.Search.skinIDs[0] || skinMap.Default.skinIDs[0] || 0)
-        });
-      } else if (itemIsContainer(item, "#searchInnerTS")) {
-        // The widget container inside #searchTS.
-        cs[i] = copyStyles(item, {
           DefaultWidgetSkinID: skinMap.Search.skinIDs[0] || skinMap.Default.skinIDs[0] || 0
         });
       } else if (itemIsContainer(item, "#sidebarContainer1TS") || itemIsContainer(item, "#sidebarContainer2TS")) {
@@ -567,10 +550,8 @@ padding-bottom: 3.25em;
   // with, shown before the save prompt so a missed container is obvious.
   function containerSkinReport() {
     const targets = [
-      ["#bannerContentTS", "Banner content wrapper"],
-      ["#contentTS", "Banner content"],
-      ["#searchTS", "Search wrapper"],
-      ["#searchInnerTS", "Search"],
+      ["#bannerContentTS", "Banner content"],
+      ["#searchTS", "Search"],
       ["#megaMenu", "Mega menu"],
       ["#featureColumn", "Feature column"],
       ["#moduleContent", "Module content"],
@@ -586,7 +567,6 @@ padding-bottom: 3.25em;
       if (idOnPage === "") return `${label} (${sel}): container not found on this page`;
       const item = cs.find(c => c.ContentContainerID === idOnPage);
       if (!item) return `${label} (${sel}): not found in the theme data`;
-      if (!("DefaultWidgetSkinID" in item)) return `${label} (${sel}): no Default Widget Skin setting on this container`;
       const skinId = item.DefaultWidgetSkinID;
       const skin = ws.find(s => s.WidgetSkinID === skinId);
       return `${label} (${sel}): ${skin ? skin.Name : (skinId ? "skin " + skinId : "no skin")}`;
