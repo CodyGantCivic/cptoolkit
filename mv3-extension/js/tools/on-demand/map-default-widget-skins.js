@@ -20,7 +20,8 @@
   // (which cannot take a skin) are left out of the list.
   var KNOWN_CONTENT_CONTAINERS = [
     'megaMenu', 'featureColumn', 'moduleContent', 'gbsTS', 'socialsTS',
-    'footerTS', 'poweredByTS', 'sidebarContainer1TS', 'sidebarContainer2TS'
+    'footerTS', 'poweredByTS', 'sidebarContainer1TS', 'sidebarContainer2TS',
+    'contentTS'
   ];
 
   function escapeHtml(value) {

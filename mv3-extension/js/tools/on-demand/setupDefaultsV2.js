@@ -541,6 +541,10 @@ padding-right: 10px;
           DefaultWidgetSkinID: skinMap.Default.skinIDs[0] || 0,
           ...getSpacingValues("Padding", [1, null])
         });
+      } else if (itemIsContainer(item, "#contentTS")) {
+        cs[i] = copyContainerStyles(item, {
+          DefaultWidgetSkinID: skinMap.Default.skinIDs[0] || 0
+        });
       } else if (itemIsContainer(item, "#searchTS")) {
         cs[i] = copyContainerStyles(item, {
           MiscellaneousStyles: addMaxWidth(item.MiscellaneousStyles, "415px"),
@@ -609,6 +613,7 @@ padding-bottom: 3.25em;
   function containerSkinReport() {
     const targets = [
       ["#bannerContentTS", "Banner content"],
+      ["#contentTS", "Content"],
       ["#searchTS", "Search"],
       ["#megaMenu", "Mega menu"],
       ["#featureColumn", "Feature column"],
