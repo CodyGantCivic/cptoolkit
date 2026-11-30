@@ -546,6 +546,33 @@ padding-bottom: 3.25em;
     });
   }
 
+  // Plain-language list of which Default Widget Skin each container ended up
+  // with, shown before the save prompt so a missed container is obvious.
+  function containerSkinReport() {
+    const targets = [
+      ["#bannerContentTS", "Banner content"],
+      ["#searchTS", "Search"],
+      ["#megaMenu", "Mega menu"],
+      ["#featureColumn", "Feature column"],
+      ["#moduleContent", "Module content"],
+      ["#gbsTS", "Graphic buttons"],
+      ["#socialsTS", "Social media"],
+      ["#footerTS", "Footer"],
+      ["#poweredByTS", "Powered by"],
+      ["#sidebarContainer1TS", "Sidebar container 1"],
+      ["#sidebarContainer2TS", "Sidebar container 2"]
+    ];
+    return targets.map(([sel, label]) => {
+      const idOnPage = jQ(`${sel} > .contentContainerID`).text();
+      if (idOnPage === "") return `${label} (${sel}): container not found on this page`;
+      const item = cs.find(c => c.ContentContainerID === idOnPage);
+      if (!item) return `${label} (${sel}): not found in the theme data`;
+      const skinId = item.DefaultWidgetSkinID;
+      const skin = ws.find(s => s.WidgetSkinID === skinId);
+      return `${label} (${sel}): ${skin ? skin.Name : (skinId ? "skin " + skinId : "no skin")}`;
+    }).join("\n");
+  }
+
   const viewAllStyles = {
     ...getSpacingValues("Padding", [0.75, 2]),
     LinkNormalMiscellaneousStyles: `\
@@ -966,8 +993,11 @@ background-color: ${getColor(6) || "#333"};
   // Setup container styles (after skins, so skinIDs are populated)
   setupContainerStyles();
 
+  const skinReport = shouldSetupTheme ? containerSkinReport() : "";
+  if (skinReport) console.log("[CP Toolkit] Default Widget Skin by container:\n" + skinReport);
+
   // Save or cancel
-  if (madeChanges && confirm("Save changes? ")) {
+  if (madeChanges && confirm((skinReport ? "Default Widget Skin by container:\n" + skinReport + "\n\n" : "") + "Save changes? ")) {
     if (typeof saveTheme === 'function') {
       saveTheme();
       console.log('[CP Toolkit] Setup Defaults V2 - Theme saved successfully');
