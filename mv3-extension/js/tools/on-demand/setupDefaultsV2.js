@@ -450,9 +450,25 @@ padding-right: 10px;
     }
   }
 
+  // The hidden ID of a container on the page. Normally it is a direct child of
+  // the container. When a Wrapper has been added to a container the CMS builds
+  // it differently and the ID is nested deeper, so fall back to the one ID found
+  // inside it (only when there is exactly one, so a container that merely
+  // holds other containers is never matched by mistake).
+  function containerIdOnPage(selector) {
+    const direct = jQ(`${selector} > .contentContainerID`);
+    if (direct.length) return direct.text();
+    const found = [];
+    jQ(`${selector} .contentContainerID`).each(function() {
+      const text = jQ(this).text();
+      if (found.indexOf(text) === -1) found.push(text);
+    });
+    return found.length === 1 ? found[0] : "";
+  }
+
   function setupContainerStyles() {
     function itemIsContainer(item, id) {
-      return item.ContentContainerID === jQ(`${id} > .contentContainerID`).text();
+      return item.ContentContainerID === containerIdOnPage(id);
     }
 
     if (!shouldSetupTheme) {
@@ -563,13 +579,17 @@ padding-bottom: 3.25em;
       ["#sidebarContainer2TS", "Sidebar container 2"]
     ];
     return targets.map(([sel, label]) => {
-      const idOnPage = jQ(`${sel} > .contentContainerID`).text();
+      const idOnPage = containerIdOnPage(sel);
       if (idOnPage === "") return `${label} (${sel}): container not found on this page`;
-      const item = cs.find(c => c.ContentContainerID === idOnPage);
-      if (!item) return `${label} (${sel}): not found in the theme data`;
-      const skinId = item.DefaultWidgetSkinID;
-      const skin = ws.find(s => s.WidgetSkinID === skinId);
-      return `${label} (${sel}): ${skin ? skin.Name : (skinId ? "skin " + skinId : "no skin")}`;
+      // A container with a Wrapper has more than one entry with the same ID.
+      const items = cs.filter(c => c.ContentContainerID === idOnPage);
+      if (!items.length) return `${label} (${sel}): not found in the theme data`;
+      const names = items.map(item => {
+        const skinId = item.DefaultWidgetSkinID;
+        const skin = ws.find(s => s.WidgetSkinID === skinId);
+        return skin ? skin.Name : (skinId ? "skin " + skinId : "no skin");
+      });
+      return `${label} (${sel}): ${names.join(" / ")}${items.length > 1 ? " (" + items.length + " entries)" : ""}`;
     }).join("\n");
   }
 
