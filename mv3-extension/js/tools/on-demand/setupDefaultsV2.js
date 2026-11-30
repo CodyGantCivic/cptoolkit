@@ -480,11 +480,17 @@ padding-right: 10px;
       } else if (itemIsContainer(item, "#bannerContentTS")) {
         cs[i] = copyStyles(item, {
           MiscellaneousStyles: "min-height: 220px;",
+          DefaultWidgetSkinID: skinMap.Default.skinIDs[0] || 0,
           ...getSpacingValues("Padding", [1, null])
         });
       } else if (itemIsContainer(item, "#searchTS")) {
         cs[i] = copyStyles(item, {
-          MiscellaneousStyles: "max-width: 415px;"
+          MiscellaneousStyles: "max-width: 415px;",
+          DefaultWidgetSkinID: skinMap.Search.skinIDs[0] || skinMap.Default.skinIDs[0] || 0
+        });
+      } else if (itemIsContainer(item, "#sidebarContainer1TS") || itemIsContainer(item, "#sidebarContainer2TS")) {
+        cs[i] = copyStyles(item, {
+          DefaultWidgetSkinID: skinMap.Default.skinIDs[0] || 0
         });
       } else if (itemIsContainer(item, "#megaMenu")) {
         cs[i] = copyStyles(item, {
@@ -896,6 +902,14 @@ background-color: ${getColor(6) || "#333"};
       matching: ["powered", "byline"],
       fn: setupPoweredBySkin,
       skinIDs: []
+    },
+    // Search skins are only picked up so #searchTS can use one as its Default
+    // Widget Skin. Their styles are NOT changed (no fn), so the prompt asks
+    // "use it" instead of "override its settings".
+    Search: {
+      matching: ["search"],
+      fn: null,
+      skinIDs: []
     }
   };
 
@@ -930,7 +944,13 @@ background-color: ${getColor(6) || "#333"};
       const skin = ws[i];
       for (const matchElem of skinType.matching) {
         if (skin.Name.toLowerCase().indexOf(filter) !== -1 && skin.Name.toLowerCase().indexOf(matchElem) !== -1) {
-          if (confirm(`Detected '${skin.Name}' as ${skinName} widget skin. Click OK to override its settings.`)) {
+          if (!skinType.fn) {
+            // Assign-only type: remember the skin, leave its styles alone.
+            if (confirm(`Detected '${skin.Name}' as ${skinName} widget skin. Click OK to use it as the default skin for its container (its styles are not changed).`)) {
+              skinType.skinIDs.push(skin.WidgetSkinID);
+              madeChanges = true;
+            }
+          } else if (confirm(`Detected '${skin.Name}' as ${skinName} widget skin. Click OK to override its settings.`)) {
             skinType.skinIDs.push(skin.WidgetSkinID);
             ws[i] = skinType.fn(skin);
             ws[i].RecordStatus = stat.Modified;
