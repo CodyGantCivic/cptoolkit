@@ -451,6 +451,15 @@ padding-right: 10px;
         });
       });
     }
+
+    /* Hover underline on the secondary nav items. Always applied, even when
+       "skip secondary nav styles" is chosen: it is not a colour, font or padding
+       and neither Figma step sets it. Only the hover underline is touched. */
+    if (skipFigmaSecondaryNav) {
+      [8, 10, 14, 16, 18, 20].forEach(msID => {
+        ms[msID] = copyStyles(ms[msID], { HoverUnderline: true });
+      });
+    }
   }
 
   // The hidden ID of a container on the page. Normally it is a direct child of
