@@ -552,7 +552,7 @@ padding-right: 10px;
         });
       } else if (itemIsContainer(item, "#sidebarContainer1TS") || itemIsContainer(item, "#sidebarContainer2TS")) {
         cs[i] = copyContainerStyles(item, {
-          DefaultWidgetSkinID: skinMap.Default.skinIDs[0] || 0
+          DefaultWidgetSkinID: skinMap.Features.skinIDs[0] || 0
         });
       } else if (itemIsContainer(item, "#megaMenu")) {
         cs[i] = copyContainerStyles(item, {
