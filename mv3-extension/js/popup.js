@@ -36,6 +36,7 @@ const categories = {
     "cp-MultipleQuickLinks",
     "quick-link-autofill",
     "graphic-link-autofill",
+    "graphic-link-dark-preview",
     "cp-ImportFancyButton",
   ],
   "Layout & Content Tools": [
