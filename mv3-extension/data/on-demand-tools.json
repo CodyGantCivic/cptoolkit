@@ -103,6 +103,12 @@
     "help": "This tool will sort the staff directory alphabetically.",
     "helpPages": "Everywhere"
   },
+  "Map Default Widget Skins": {
+    "file": "map-default-widget-skins.js",
+    "urlPatterns": ["*://*/DesignCenter/Themes/*", "*://*/Admin/DesignCenter/Themes/*"],
+    "help": "Set the Default Widget Skin for every container in one place. Each container is listed with a skin dropdown. Containers with no skin set are highlighted in red. Saving updates only the containers you changed, then saves the theme and refreshes the page.",
+    "helpPages": "Theme Manager"
+  },
   "Setup Defaults V2": {
     "file": "setupDefaultsV2.js",
     "urlPatterns": ["*://*/DesignCenter/Themes/*", "*://*/Admin/DesignCenter/Themes/*"],

@@ -368,8 +368,11 @@
       FontColor: getColor(8),
       HoverBackgroundColor: getColor(9),
       HoverFontColor: getColor(6),
-      LinkNormalUnderlined: false,
-      LinkHoverUnderlined: true,
+      // Menu entries use NormalUnderline / HoverUnderline. (LinkNormalUnderlined
+      // and LinkHoverUnderlined are Site Style keys and do not exist here, so
+      // they were silently skipped and the dropdown never got its hover underline.)
+      NormalUnderline: false,
+      HoverUnderline: true,
       ...getSpacingValues("Padding", [0.5, 1])
     };
 
@@ -448,11 +451,75 @@ padding-right: 10px;
         });
       });
     }
+
+    /* Hover underline on the secondary nav items. Always applied, even when
+       "skip secondary nav styles" is chosen: it is not a colour, font or padding
+       and neither Figma step sets it. Only the hover underline is touched. */
+    if (skipFigmaSecondaryNav) {
+      [8, 10, 14, 16, 18, 20].forEach(msID => {
+        ms[msID] = copyStyles(ms[msID], { HoverUnderline: true });
+      });
+    }
+  }
+
+  // The hidden ID of a container on the page. Normally it is a direct child of
+  // the container. When a Wrapper has been added to a container the CMS builds
+  // it differently and the ID is nested deeper, so fall back to the one ID found
+  // inside it (only when there is exactly one, so a container that merely
+  // holds other containers is never matched by mistake).
+  function containerIdOnPage(selector) {
+    const direct = jQ(`${selector} > .contentContainerID`);
+    if (direct.length) return direct.text();
+    const found = [];
+    jQ(`${selector} .contentContainerID`).each(function() {
+      const text = jQ(this).text();
+      if (found.indexOf(text) === -1) found.push(text);
+    });
+    return found.length === 1 ? found[0] : "";
+  }
+
+  // A container that has had a Wrapper added has two entries sharing one ID,
+  // told apart by WrapperDepth (0 = Wrapper, 1 = Inner). Only the Wrapper has
+  // the Default Widget Skin setting, and every other style belongs on the
+  // Inner. A container with no Wrapper has a single entry, handled as before.
+  function copyContainerStyles(item, styles) {
+    const depth = item.WrapperDepth || 0;
+    let deepest = depth;
+    cs.forEach(c => {
+      if (c.ContentContainerID === item.ContentContainerID && (c.WrapperDepth || 0) > deepest) {
+        deepest = c.WrapperDepth || 0;
+      }
+    });
+    if (deepest === 0) return copyStyles(item, styles);
+
+    if (depth === 0) {
+      // Wrapper: only the Default Widget Skin
+      if ("DefaultWidgetSkinID" in styles) {
+        return copyStyles(item, { DefaultWidgetSkinID: styles.DefaultWidgetSkinID });
+      }
+      return item;
+    }
+    if (depth === deepest) {
+      // Inner: everything except the Default Widget Skin
+      const rest = Object.assign({}, styles);
+      delete rest.DefaultWidgetSkinID;
+      return Object.keys(rest).length ? copyStyles(item, rest) : item;
+    }
+    return item;
+  }
+
+  // Add a max-width without wiping any styles already on the container.
+  function addMaxWidth(existing, width) {
+    const text = typeof existing === "string" ? existing : "";
+    if (/(^|[;\s])max-width\s*:/i.test(text)) return text;
+    if (!text.trim()) return "max-width: " + width + ";";
+    const base = text.replace(/\s+$/, "");
+    return base + (/;$/.test(base) ? "" : ";") + "\nmax-width: " + width + ";";
   }
 
   function setupContainerStyles() {
     function itemIsContainer(item, id) {
-      return item.ContentContainerID === jQ(`${id} > .contentContainerID`).text();
+      return item.ContentContainerID === containerIdOnPage(id);
     }
 
     if (!shouldSetupTheme) {
@@ -465,68 +532,78 @@ padding-right: 10px;
 
     cs.forEach((item, i) => {
       if (itemIsContainer(item, "#mainWrapTS")) {
-        cs[i] = copyStyles(item, {
+        cs[i] = copyContainerStyles(item, {
           BackgroundColor: "#fff",
           MiscellaneousStyles: contentOverlap === null ? cs[i].MiscellaneousStyles : `margin-top: -${contentOverlap}px;`
         });
       } else if (itemIsContainer(item, "#bannerContainerTS")) {
-        cs[i] = copyStyles(item, {
+        cs[i] = copyContainerStyles(item, {
           MiscellaneousStyles: "overflow: hidden;"
         });
       } else if (itemIsContainer(item, "#bannerSizingTS")) {
-        cs[i] = copyStyles(item, {
+        cs[i] = copyContainerStyles(item, {
           ...getSpacingValues("Padding", [null, null, contentOverlap, null], "px")
         });
       } else if (itemIsContainer(item, "#bannerContentTS")) {
-        cs[i] = copyStyles(item, {
+        cs[i] = copyContainerStyles(item, {
           MiscellaneousStyles: "min-height: 220px;",
+          DefaultWidgetSkinID: skinMap.Default.skinIDs[0] || 0,
           ...getSpacingValues("Padding", [1, null])
         });
+      } else if (itemIsContainer(item, "#contentTS")) {
+        cs[i] = copyContainerStyles(item, {
+          DefaultWidgetSkinID: skinMap.Default.skinIDs[0] || 0
+        });
       } else if (itemIsContainer(item, "#searchTS")) {
-        cs[i] = copyStyles(item, {
-          MiscellaneousStyles: "max-width: 415px;"
+        cs[i] = copyContainerStyles(item, {
+          MiscellaneousStyles: addMaxWidth(item.MiscellaneousStyles, "415px"),
+          DefaultWidgetSkinID: skinMap.Search.skinIDs[0] || skinMap.Default.skinIDs[0] || 0
+        });
+      } else if (itemIsContainer(item, "#sidebarContainer1TS") || itemIsContainer(item, "#sidebarContainer2TS")) {
+        cs[i] = copyContainerStyles(item, {
+          DefaultWidgetSkinID: skinMap.Features.skinIDs[0] || 0
         });
       } else if (itemIsContainer(item, "#megaMenu")) {
-        cs[i] = copyStyles(item, {
+        cs[i] = copyContainerStyles(item, {
           DefaultWidgetSkinID: skinMap["Mega Menu"].skinIDs[0]
         });
       } else if (itemIsContainer(item, "#featureColumn")) {
-        cs[i] = copyStyles(item, {
+        cs[i] = copyContainerStyles(item, {
           BackgroundColor: null,
           DefaultWidgetSkinID: skinMap.Features.skinIDs[0] || 0,
           ...getSpacingValues("Padding", [0.75, 1.5]),
           ...getSpacingValues("Margin", [0.75, null])
         });
       } else if (itemIsContainer(item, ".contentWrap")) {
-        cs[i] = copyStyles(item, {
+        cs[i] = copyContainerStyles(item, {
           ...getSpacingValues("Padding", [1.5])
         });
       } else if (itemIsContainer(item, ".siteSidebar")) {
         // Skip sidebar background if preserving Figma secondary nav styles
         if (!skipFigmaSecondaryNav) {
-          cs[i] = copyStyles(item, {
+          cs[i] = copyContainerStyles(item, {
             BackgroundColor: setSecondaryColor ? getColor(3) : null
           });
         }
       } else if (itemIsContainer(item, "#moduleContent")) {
-        cs[i] = copyStyles(item, {
+        cs[i] = copyContainerStyles(item, {
           DefaultWidgetSkinID: skinMap.Default.skinIDs[0] || 0
         });
       } else if (itemIsContainer(item, "#gbsTS")) {
-        cs[i] = copyStyles(item, {
+        cs[i] = copyContainerStyles(item, {
           DefaultWidgetSkinID: skinMap["Graphic Buttons"].skinIDs[0] || 0
         });
       } else if (itemIsContainer(item, "#socialsTS")) {
-        cs[i] = copyStyles(item, {
+        cs[i] = copyContainerStyles(item, {
           MiscellaneousStyles: "max-width: 415px;",
           DefaultWidgetSkinID: skinMap["Social Media"].skinIDs[0] || skinMap["Graphic Buttons"].skinIDs[0] || 0
         });
       } else if (itemIsContainer(item, "#footerTS")) {
-        cs[i] = copyStyles(item, {
+        cs[i] = copyContainerStyles(item, {
           DefaultWidgetSkinID: skinMap.Footer.skinIDs[0] || 0
         });
       } else if (itemIsContainer(item, "#poweredByTS")) {
-        cs[i] = copyStyles(item, {
+        cs[i] = copyContainerStyles(item, {
           DefaultWidgetSkinID: skinMap["Powered By"].skinIDs[0] || skinMap.Footer.skinIDs[0] || 0,
           MiscellaneousStyles: `\
 }
@@ -538,6 +615,39 @@ padding-bottom: 3.25em;
         });
       }
     });
+  }
+
+  // Plain-language list of which Default Widget Skin each container ended up
+  // with, shown before the save prompt so a missed container is obvious.
+  function containerSkinReport() {
+    const targets = [
+      ["#bannerContentTS", "Banner content"],
+      ["#contentTS", "Content"],
+      ["#searchTS", "Search"],
+      ["#megaMenu", "Mega menu"],
+      ["#featureColumn", "Feature column"],
+      ["#moduleContent", "Module content"],
+      ["#gbsTS", "Graphic buttons"],
+      ["#socialsTS", "Social media"],
+      ["#footerTS", "Footer"],
+      ["#poweredByTS", "Powered by"],
+      ["#sidebarContainer1TS", "Sidebar container 1"],
+      ["#sidebarContainer2TS", "Sidebar container 2"]
+    ];
+    return targets.map(([sel, label]) => {
+      const idOnPage = containerIdOnPage(sel);
+      if (idOnPage === "") return `${label} (${sel}): container not found on this page`;
+      // A container with a Wrapper has more than one entry with the same ID.
+      const items = cs.filter(c => c.ContentContainerID === idOnPage);
+      if (!items.length) return `${label} (${sel}): not found in the theme data`;
+      const holders = items.filter(c => (c.WrapperDepth || 0) === 0);
+      const names = (holders.length ? holders : items).map(item => {
+        const skinId = item.DefaultWidgetSkinID;
+        const skin = ws.find(s => s.WidgetSkinID === skinId);
+        return skin ? skin.Name : (skinId ? "skin " + skinId : "no skin");
+      });
+      return `${label} (${sel}): ${names.join(" / ")}`;
+    }).join("\n");
   }
 
   const viewAllStyles = {
@@ -896,6 +1006,14 @@ background-color: ${getColor(6) || "#333"};
       matching: ["powered", "byline"],
       fn: setupPoweredBySkin,
       skinIDs: []
+    },
+    // Search skins are only picked up so #searchTS can use one as its Default
+    // Widget Skin. Their styles are NOT changed (no fn), so the prompt asks
+    // "use it" instead of "override its settings".
+    Search: {
+      matching: ["search"],
+      fn: null,
+      skinIDs: []
     }
   };
 
@@ -930,7 +1048,13 @@ background-color: ${getColor(6) || "#333"};
       const skin = ws[i];
       for (const matchElem of skinType.matching) {
         if (skin.Name.toLowerCase().indexOf(filter) !== -1 && skin.Name.toLowerCase().indexOf(matchElem) !== -1) {
-          if (confirm(`Detected '${skin.Name}' as ${skinName} widget skin. Click OK to override its settings.`)) {
+          if (!skinType.fn) {
+            // Assign-only type: remember the skin, leave its styles alone.
+            if (confirm(`Detected '${skin.Name}' as ${skinName} widget skin. Click OK to use it as the default skin for its container (its styles are not changed).`)) {
+              skinType.skinIDs.push(skin.WidgetSkinID);
+              madeChanges = true;
+            }
+          } else if (confirm(`Detected '${skin.Name}' as ${skinName} widget skin. Click OK to override its settings.`)) {
             skinType.skinIDs.push(skin.WidgetSkinID);
             ws[i] = skinType.fn(skin);
             ws[i].RecordStatus = stat.Modified;
@@ -946,8 +1070,11 @@ background-color: ${getColor(6) || "#333"};
   // Setup container styles (after skins, so skinIDs are populated)
   setupContainerStyles();
 
+  const skinReport = shouldSetupTheme ? containerSkinReport() : "";
+  if (skinReport) console.log("[CP Toolkit] Default Widget Skin by container:\n" + skinReport);
+
   // Save or cancel
-  if (madeChanges && confirm("Save changes? ")) {
+  if (madeChanges && confirm((skinReport ? "Default Widget Skin by container:\n" + skinReport + "\n\n" : "") + "Save changes? ")) {
     if (typeof saveTheme === 'function') {
       saveTheme();
       console.log('[CP Toolkit] Setup Defaults V2 - Theme saved successfully');

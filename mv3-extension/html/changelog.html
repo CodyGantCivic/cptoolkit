@@ -34,6 +34,28 @@
     <hr>
     <div id="message"></div>
     <div id="version-list">
+      <div class="version v1.3.1">
+        <h4>Version 1.3.1</h4>
+        <h5>Default Widget Skin Tools &amp; Right-Click Menu Fix</h5>
+
+        <div class="tool-category">New Tools</div>
+        <ul class="tool-list">
+          <li><strong>Map Default Widget Skins:</strong> Right-click in Theme Manager and choose Map Default Widget Skins. Each content container is listed with a dropdown of its Default Widget Skin. A container with no skin set is left blank and highlighted in red. Change what you need and click Save, and only the containers you changed are updated.</li>
+        </ul>
+
+        <div class="tool-category">Improvements</div>
+        <ul class="tool-list">
+          <li><strong>Setup Defaults V2 Sets More Default Widget Skins:</strong> It now also sets the Default Widget Skin on the banner content and content containers (Default), the search container (a skin with Search in its name, or Default if there is none) and both sidebar containers (Features). The closing summary lists the skin set on each container.</li>
+          <li><strong>Containers With a Wrapper:</strong> When a container has a Wrapper and an Inner, Setup Defaults V2 puts the styles (such as the search container's maximum width) on the Inner and the Default Widget Skin on the Wrapper, and no longer overwrites styles already on the Inner.</li>
+          <li><strong>Menu Hover Underlines:</strong> Setup Defaults V2 now turns on the hover underline for the main navigation dropdown items and for every secondary navigation level, including when you choose to keep your Figma styles.</li>
+        </ul>
+
+        <div class="tool-category">Bug Fixes</div>
+        <ul class="tool-list">
+          <li><strong>Right-Click Menu Missing Tools:</strong> The toolkit now checks that its right-click menu was built completely and rebuilds it automatically if it was not, including after the extension is turned off and on. Previously a menu that failed to build could show only About a tool until the extension was reinstalled.</li>
+        </ul>
+      </div>
+
       <div class="version v1.3.0">
         <h4>Version 1.3.0</h4>
         <h5>Facebook Feed Generator &amp; Button and Skin Library Updates</h5>
