@@ -49,58 +49,120 @@ async function getToolMetadata(toolName) {
 }
 
 
+// Set (in session storage) only after a build finished with no failed items.
+// Session storage is cleared when the browser restarts and when the extension is
+// disabled, reloaded or updated, which are exactly the times Chrome drops the menus.
+const MENUS_BUILT_KEY = 'cp-toolkit-menus-built';
+const MAX_BUILD_ATTEMPTS = 3;
+
 /**
- * Initialize all context menus and load tool definitions
- * PHASE 3: Version-tracked to prevent duplicate menu creation
- * 
- * @param {boolean} forceRecreate - If true, skip version check (use for onInstalled)
+ * Create one menu item and report whether Chrome accepted it.
+ * chrome.contextMenus.create does not throw on failure (a duplicate id, for example);
+ * it reports through chrome.runtime.lastError, which a try/catch never sees.
  */
-async function initializeContextMenus(forceRecreate = false) {
+function createMenuItem(props) {
+  return new Promise(resolve => {
+    chrome.contextMenus.create(props, () => {
+      if (chrome.runtime.lastError) {
+        console.warn(`[CP Toolkit] Failed to create menu "${props.id}":`, chrome.runtime.lastError.message);
+        resolve(false);
+      } else {
+        resolve(true);
+      }
+    });
+  });
+}
+
+async function menusAlreadyBuilt() {
   try {
-    // PHASE 3: Check if menus already initialized for this version
-    // BUT only if not forced (onInstalled always needs to recreate because Chrome clears menus)
-    if (!forceRecreate) {
-      const state = await chrome.storage.local.get(MENUS_VERSION_KEY);
-      const storedVersion = state[MENUS_VERSION_KEY];
-      
-      if (storedVersion === CURRENT_VERSION) {
-        console.log(`[CP Toolkit] Context menus already initialized for v${CURRENT_VERSION} (skipping)`);
-        return;
-      }
-      
-      // Version changed - will recreate
-      if (storedVersion) {
-        console.log(`[CP Toolkit] Menu version changed (${storedVersion} → ${CURRENT_VERSION}), reinitializing...`);
-      }
+    const area = chrome.storage.session || chrome.storage.local;
+    const state = await area.get(MENUS_BUILT_KEY);
+    return state[MENUS_BUILT_KEY] === CURRENT_VERSION;
+  } catch (err) {
+    return false;
+  }
+}
+
+async function setMenusBuilt(built) {
+  try {
+    const area = chrome.storage.session || chrome.storage.local;
+    if (built) {
+      await area.set({ [MENUS_BUILT_KEY]: CURRENT_VERSION });
     } else {
-      console.log('[CP Toolkit] Extension installed/reloaded - recreating menus...');
+      await area.remove(MENUS_BUILT_KEY);
     }
-    
+  } catch (err) {
+    console.warn('[CP Toolkit] Could not record menu state:', err);
+  }
+}
+
+// Menu builds run one at a time. After an update Chrome can fire onInstalled and
+// onStartup together, and two builds running at once remove each other's items.
+let menuBuildQueue = Promise.resolve();
+
+/**
+ * Make sure the right-click menus exist and are complete.
+ *
+ * @param {boolean} forceRecreate - If true, rebuild even if they look complete
+ */
+function initializeContextMenus(forceRecreate = false) {
+  menuBuildQueue = menuBuildQueue
+    .catch(() => {})
+    .then(() => buildContextMenusWithRetry(forceRecreate));
+  return menuBuildQueue;
+}
+
+async function buildContextMenusWithRetry(forceRecreate) {
+  if (!forceRecreate && await menusAlreadyBuilt()) {
+    console.log(`[CP Toolkit] Context menus already built for v${CURRENT_VERSION} (skipping)`);
+    return;
+  }
+
+  await setMenusBuilt(false);
+
+  for (let attempt = 1; attempt <= MAX_BUILD_ATTEMPTS; attempt++) {
+    const ok = await buildContextMenus();
+    if (ok) {
+      await setMenusBuilt(true);
+      await chrome.storage.local.set({ [MENUS_VERSION_KEY]: CURRENT_VERSION });
+      return;
+    }
+    console.warn(`[CP Toolkit] Context menu build incomplete (attempt ${attempt} of ${MAX_BUILD_ATTEMPTS})`);
+    await new Promise(resolve => setTimeout(resolve, 1000 * attempt));
+  }
+
+  // Leave the "built" marker unset so the next service worker start tries again.
+  console.error('[CP Toolkit] Context menus could not be fully built; will retry on next start');
+}
+
+/**
+ * Remove every menu item and create them all again.
+ *
+ * @returns {Promise<boolean>} true only if every item was created
+ */
+async function buildContextMenus() {
+  try {
     // Clear any existing menus
     await chrome.contextMenus.removeAll();
-    
-    // Small delay to ensure cleanup completes
-    await new Promise(resolve => setTimeout(resolve, 50));
 
-    // Create the "About a tool" parent menu
-    try {
-      chrome.contextMenus.create({
-        id: 'tool-about-menu',
-        title: 'About a tool',
-        contexts: ['all']
-      });
-
-      // Create "All Tools" help item
-      chrome.contextMenus.create({
-        id: 'tool-about-all',
-        parentId: 'tool-about-menu',
-        title: 'All Tools (tools you can run on this page appear below)',
-        contexts: ['all']
-      });
-    } catch (menuErr) {
-      console.error('[CP Toolkit] Failed to create base menu structure:', menuErr);
-      return; // Abort if base menus fail
+    // Create the "About a tool" parent menu and the "All Tools" help item
+    const baseOk = await createMenuItem({
+      id: 'tool-about-menu',
+      title: 'About a tool',
+      contexts: ['all']
+    });
+    const allOk = baseOk && await createMenuItem({
+      id: 'tool-about-all',
+      parentId: 'tool-about-menu',
+      title: 'All Tools (tools you can run on this page appear below)',
+      contexts: ['all']
+    });
+    if (!allOk) {
+      console.error('[CP Toolkit] Failed to create base menu structure');
+      return false;
     }
+
+    let failedItems = 0;
 
     // Load tool definitions from JSON
     const toolDefinitionsUrl = chrome.runtime.getURL('data/on-demand-tools.json');
@@ -134,50 +196,53 @@ async function initializeContextMenus(forceRecreate = false) {
     tools.sort((a, b) => a.name.localeCompare(b.name));
 
     // Create context menu items for each tool
-    tools.forEach(tool => {
+    for (const tool of tools) {
       // Store metadata in memory cache (even if disabled, for help lookups)
       loadedTools[tool.name] = tool;
 
       // Skip disabled tools
       if (disabledTools[tool.name]) {
         console.log(`[CP Toolkit] Skipping disabled tool: "${tool.name}"`);
-        return;
+        continue;
       }
 
       // Executable menu item
-      try {
-        chrome.contextMenus.create({
-          id: tool.name,
-          title: tool.name,
-          contexts: ['all'],
-          documentUrlPatterns: tool.urlPatterns
-        });
+      const runOk = await createMenuItem({
+        id: tool.name,
+        title: tool.name,
+        contexts: ['all'],
+        documentUrlPatterns: tool.urlPatterns
+      });
 
-        // Help menu item
-        chrome.contextMenus.create({
-          id: `${tool.name}-help`,
-          parentId: 'tool-about-menu',
-          title: tool.name,
-          contexts: ['all'],
-          documentUrlPatterns: tool.urlPatterns
-        });
-      } catch (toolMenuErr) {
-        // Log but continue - individual tool menu failures shouldn't stop initialization
-        console.warn(`[CP Toolkit] Failed to create menu for "${tool.name}":`, toolMenuErr.message);
-      }
-    });
+      // Help menu item
+      const helpOk = await createMenuItem({
+        id: `${tool.name}-help`,
+        parentId: 'tool-about-menu',
+        title: tool.name,
+        contexts: ['all'],
+        documentUrlPatterns: tool.urlPatterns
+      });
+
+      // Keep going so one bad item doesn't hide the rest, but remember it
+      // so the build is reported incomplete and tried again.
+      if (!runOk || !helpOk) failedItems++;
+    }
 
     // PHASE 2: Save tool registry to chrome.storage.local for persistence
     await chrome.storage.local.set({ [STORAGE_KEY]: loadedTools });
 
-    // PHASE 3: Mark this version as initialized to prevent duplicate menu creation
-    await chrome.storage.local.set({ [MENUS_VERSION_KEY]: CURRENT_VERSION });
+    if (failedItems > 0) {
+      console.error(`[CP Toolkit] ${failedItems} context menu tool(s) failed to build`);
+      return false;
+    }
 
     console.log(`[CP Toolkit] ✓ Initialized ${tools.length} context menu tools`);
+    return true;
 
   } catch (err) {
     console.error('[CP Toolkit] ❌ FAILED to initialize context menus:', err);
     console.error('[CP Toolkit] Stack:', err.stack);
+    return false;
   }
 }
 
@@ -286,6 +351,9 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 
 // Initialize on install / startup
 // onInstalled: Always force recreate (Chrome clears menus on install/update/reload)
-// onStartup: Use version check to avoid duplicates within same install
+// onStartup and every service worker start: build only if the menus aren't known
+// to be complete. This is what repairs a half-built menu, or menus lost when the
+// extension was turned off and on, without waiting for a reinstall.
 chrome.runtime.onInstalled.addListener(() => initializeContextMenus(true));  // Force recreate
-chrome.runtime.onStartup.addListener(() => initializeContextMenus(false));   // Use version check
+chrome.runtime.onStartup.addListener(() => initializeContextMenus(false));
+initializeContextMenus(false);
