@@ -1,5 +1,5 @@
 // CivicPlus Toolkit - Service Worker (MV3)
-// Version 1.3.0
+// Version 1.3.1
 
 console.log('[CP Toolkit] Service worker initializing...');
 
