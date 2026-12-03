@@ -105,6 +105,13 @@
     "version-introduced": "1.2.4",
     "help-text": "This tool replaces any selector for a Graphic Link in its advanced styles with the correct selector, shows a pill badge with the Fancy Button's real numeric ID next to the Fancy Button Builder title, and adds a small copy-selector button next to each Advanced Styles selector (Background outer/inner, Default Text Style, and every added Text Style) that copies a ready-to-paste starting selector — including both the placeholder and real button ID — for the level and Normal/Hover state you're currently viewing."
   },
+  "graphic-link-dark-preview": {
+    "name": "Graphic Link Dark Preview",
+    "description": "Adds a button to the Graphic Links list that darkens the link rows so white images can be seen.",
+    "enabled-by-default": true,
+    "version-introduced": "1.3.2",
+    "help-text": "White or very light graphic link images disappear against the pale background of the Graphic Links list. This tool adds a Dark Preview button next to Add Item and Import Item on the list page. Click it to darken each link row (the text turns white so it stays readable), and click it again to turn it off. It is not saved: the list always opens with the dark background off."
+  },
   "graphic-link-autofill": {
     "name": "Graphic Link Autofill",
     "description": "Automatically set the URL for common graphic links.",

@@ -278,6 +278,18 @@
       notes: ['Needs scan-existing behavior before later injection to avoid missing .insertFancy.']
     },
     {
+      id: 'graphic-link-dark-preview',
+      kind: 'tool',
+      files: ['js/tools/on-load/graphic-link-dark-preview.js'],
+      lanes: [LANES.ADMIN],
+      exactPaths: ['/admin/graphiclinks.aspx'],
+      frameTarget: FRAME_TARGETS.TOP,
+      world: WORLDS.ISOLATED,
+      jquery: JQUERY.REQUIRED,
+      timingRisk: TIMING_RISK.LOW,
+      notes: ['Button is placed after Import Item, which cp-ImportFancyButton adds; it re-checks briefly.']
+    },
+    {
       id: 'option-set-importer',
       kind: 'tool',
       files: ['js/tools/on-load/option-set-importer.js'],
