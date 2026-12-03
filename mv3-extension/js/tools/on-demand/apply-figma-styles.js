@@ -26,6 +26,9 @@
  *   - Rectangle 61 → SecondaryMenuItem2 HoverBg + SecondaryMenuItem3 Bg
  *   - Rectangle 67 → SecondaryMenuItem3 HoverBg
  *   - "sub-navigation-links" → Secondary nav font color + family
+ *   - "secondary-nav-states" (component-based designs only) → each level's own
+ *     Background/HoverBackground/FontColor/HoverFontColor/NormalUnderline/HoverUnderline,
+ *     overriding the rectangle hover pattern and the single sub-navigation-links font color
  *
  * SiteStyles Index Reference:
  *   1  = .pageStyles p (Normal Text)
@@ -329,6 +332,17 @@
         { menuStyleIndex: 18, name: 'Secondary Level 3' }
       ]
     }
+  ];
+
+  // ==================== SECONDARY NAV STATE MAPPINGS ====================
+  // Maps "secondary-nav-states" levels (exported by the Theme Exporter plugin for
+  // component-based designs) to MenuStyles indices. Main Style gets no BackgroundColor:
+  // its background comes from the sidebar container (Rectangle 53).
+  const SECONDARY_NAV_STATE_MAPPINGS = [
+    { level: 'Main Style', menuStyleIndex: 8, name: 'Secondary Main Item (Main Style)', setBackground: false },
+    { level: 'Level 1', menuStyleIndex: 14, name: 'Secondary Level 1', setBackground: true },
+    { level: 'Level 2', menuStyleIndex: 16, name: 'Secondary Level 2', setBackground: true },
+    { level: 'Level 3', menuStyleIndex: 18, name: 'Secondary Level 3', setBackground: true }
   ];
 
   // ==================== SECONDARY NAV PADDING SETTINGS ====================
@@ -1137,6 +1151,111 @@
   }
 
   /**
+   * Set one secondary nav level's default + hover state to a MenuStyle entry
+   * @param {number} menuStyleIndex - Index in DesignCenter.themeJSON.MenuStyles array
+   * @param {object} state - { background, hoverBackground, fontColor, hoverFontColor, underline, hoverUnderline }
+   * @param {boolean} setBackground - false to leave BackgroundColor alone (Main Style)
+   */
+  /**
+   * True for colors with zero alpha: 'transparent', rgba(..., 0), or {r,g,b,a:0}
+   */
+  function isTransparentColor(val) {
+    if (val === null || typeof val === 'undefined') return false;
+    if (typeof val === 'string') {
+      const s = val.trim().toLowerCase();
+      if (s === 'transparent') return true;
+      const m = s.match(/rgba\(\s*[\d.]+\s*[,\s]\s*[\d.]+\s*[,\s]\s*[\d.]+\s*[,\s/]\s*([\d.]+)\s*\)/);
+      return !!m && Number(m[1]) === 0;
+    }
+    if (typeof val === 'object') {
+      if ('a' in val) return Number(val.a) === 0;
+      if ('alpha' in val) return Number(val.alpha) === 0;
+    }
+    return false;
+  }
+
+  /**
+   * "rgba(0, 0, 0, 0.2)" → normalized rgba() string when 0 < alpha < 1, otherwise null
+   * (opaque colors go through parseColorValue, fully transparent ones are cleared)
+   */
+  function parseTranslucentColor(val) {
+    if (typeof val !== 'string') return null;
+    const m = val.trim().match(/^rgba\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*\)$/i);
+    if (!m) return null;
+    const alpha = Number(m[4]);
+    if (!(alpha > 0 && alpha < 1)) return null;
+    const channel = v => Math.max(0, Math.min(255, Math.round(Number(v))));
+    return `rgba(${channel(m[1])}, ${channel(m[2])}, ${channel(m[3])}, ${alpha})`;
+  }
+
+  function setSecondaryNavStateToMenuStyle(menuStyleIndex, state, setBackground) {
+    if (typeof DesignCenter === 'undefined' || !DesignCenter.themeJSON || !DesignCenter.themeJSON.MenuStyles) {
+      return { success: false, reason: 'DesignCenter.themeJSON.MenuStyles not available' };
+    }
+
+    const menuStyles = DesignCenter.themeJSON.MenuStyles;
+    if (menuStyleIndex < 0 || menuStyleIndex >= menuStyles.length) {
+      return { success: false, reason: `MenuStyle index ${menuStyleIndex} out of range (0-${menuStyles.length - 1})` };
+    }
+
+    try {
+      const style = menuStyles[menuStyleIndex];
+      const applied = [];
+
+      const colorProps = [
+        ['HoverBackgroundColor', state.hoverBackground],
+        ['FontColor', state.fontColor],
+        ['HoverFontColor', state.hoverFontColor]
+      ];
+      if (setBackground) colorProps.unshift(['BackgroundColor', state.background]);
+
+      for (const [property, value] of colorProps) {
+        // A fully transparent color means "no color" — clear it (null, same as
+        // clearSecondaryMenuItemColors) instead of letting parseColorValue drop
+        // the alpha and write solid black.
+        if (isTransparentColor(value)) {
+          style[property] = null;
+          applied.push(`${property}: cleared`);
+          continue;
+        }
+        // See-through overlays (the template's Level 1-3 backgrounds are black at 20/40/60%)
+        // stay rgba() so they layer on the sidebar color. parseColorValue would drop the alpha.
+        const translucent = parseTranslucentColor(value);
+        if (translucent) {
+          style[property] = translucent;
+          applied.push(`${property}: ${translucent}`);
+          continue;
+        }
+        const color = parseColorValue(value);
+        if (color) {
+          style[property] = color;
+          applied.push(`${property}: ${color}`);
+        }
+      }
+
+      if (typeof state.underline === 'boolean') {
+        style.NormalUnderline = state.underline;
+        applied.push(`NormalUnderline: ${state.underline}`);
+      }
+      if (typeof state.hoverUnderline === 'boolean') {
+        style.HoverUnderline = state.hoverUnderline;
+        applied.push(`HoverUnderline: ${state.hoverUnderline}`);
+      }
+
+      // Mark as modified so saveTheme() will include it
+      if (typeof DesignCenter.recordStatus !== 'undefined') {
+        style.RecordStatus = DesignCenter.recordStatus.Modified;
+      } else {
+        style.RecordStatus = 2; // 2 = Modified
+      }
+
+      return { success: true, applied: applied };
+    } catch (err) {
+      return { success: false, reason: err.message };
+    }
+  }
+
+  /**
    * Clear Secondary Menu Item colors (background and font)
    * The Main Menu Item (index 10 / SecondaryMenuItem) should have no background or font colors - they should inherit/be blank
    * This is different from Main Style (index 8 / SecondaryMainItem) which DOES get colors applied
@@ -1644,200 +1763,591 @@
 
   // ==================== UI CREATION ====================
 
+  const STYLE_ID = 'cp-toolkit-apply-figma-styles-css';
+
+  /**
+   * Inject the modal stylesheet once. Every rule is scoped under the overlay id
+   * so nothing leaks into Design Center.
+   */
+  function ensureStyles() {
+    if (document.getElementById(STYLE_ID)) return;
+    const S = '#' + OVERLAY_ID;
+    const style = document.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = `
+${S} {
+  --red: #af282f;
+  --red-dark: #8c2026;
+  --red-tint: #fbeeee;
+  --red-tint-border: #f1cfd1;
+  --ink: #232326;
+  --ink-soft: #5b5b63;
+  --ink-faint: #8a8a93;
+  --line: #e7e5e4;
+  --surface: #ffffff;
+  --surface-alt: #faf9f8;
+
+  position: fixed;
+  inset: 0;
+  z-index: 2147483647;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(24, 14, 15, 0.55);
+  backdrop-filter: blur(3px);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  color: var(--ink);
+  line-height: 1.45;
+}
+
+${S}.cpt-dark {
+  background: rgba(17, 24, 39, 0.9);
+  backdrop-filter: none;
+}
+
+${S} *,
+${S} *::before,
+${S} *::after {
+  box-sizing: border-box;
+}
+
+/* ---------- Modal shell ---------- */
+
+${S} .cpt-modal {
+  width: 600px;
+  max-width: 92vw;
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--surface);
+  border-radius: 12px;
+  box-shadow: 0 24px 64px rgba(30, 10, 12, 0.35), 0 2px 6px rgba(30, 10, 12, 0.15);
+}
+
+${S} .cpt-modal-sm {
+  width: 520px;
+}
+
+${S} .cpt-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 18px 20px 18px 24px;
+  background: linear-gradient(135deg, var(--red) 0%, var(--red-dark) 100%);
+  color: #fff;
+}
+
+${S} .cpt-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: #fff;
+}
+
+${S} .cpt-close {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.15s;
+}
+
+${S} .cpt-close:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+${S} .cpt-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 22px 24px;
+}
+
+${S} .cpt-intro {
+  margin: 0 0 12px;
+  font-size: 14px;
+  color: var(--ink);
+}
+
+${S} .cpt-mapping {
+  margin: 0 0 14px;
+  padding: 4px 0 4px 16px;
+  border-left: 3px solid var(--red-tint-border);
+  font-size: 13px;
+  color: var(--ink-soft);
+  line-height: 1.55;
+}
+
+${S} .cpt-mapping strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+${S} .cpt-note {
+  margin: 0 0 20px;
+  font-size: 12px;
+  font-style: italic;
+  color: var(--ink-faint);
+}
+
+/* ---------- Base skins (collapsible) ---------- */
+
+${S} .cpt-skins {
+  margin-bottom: 22px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+${S} .cpt-skins-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 13px 16px;
+  background: var(--surface-alt);
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.15s;
+}
+
+${S} .cpt-skins-toggle:hover {
+  background: #f4f2f1;
+}
+
+${S} .cpt-skins-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+${S} .cpt-skins-check input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--red);
+  cursor: pointer;
+}
+
+${S} .cpt-skins-check label {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+${S} .cpt-skins-arrow {
+  font-size: 10px;
+  color: var(--ink-faint);
+  transition: transform 0.2s;
+}
+
+${S} .cpt-skins-content {
+  display: none;
+  padding: 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+
+${S} .cpt-skins-desc {
+  margin: 0 0 14px;
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+
+${S} .cpt-skins-desc strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+${S} .cpt-prefix-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+${S} .cpt-prefix-row label {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+
+${S} .cpt-input {
+  width: 100%;
+  max-width: 220px;
+  padding: 8px 12px;
+  border: 1px solid #d4d2d0;
+  border-radius: 6px;
+  background: #fff;
+  font-size: 14px;
+  color: var(--ink);
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+${S} .cpt-input::placeholder {
+  color: #a9a7a5;
+}
+
+${S} .cpt-input:focus {
+  outline: none;
+  border-color: var(--red);
+  box-shadow: 0 0 0 3px rgba(175, 40, 47, 0.15);
+}
+
+${S} .cpt-skins-hint {
+  margin: 12px 0 0;
+  font-size: 12px;
+  font-style: italic;
+  color: var(--ink-faint);
+}
+
+/* ---------- File picker ---------- */
+
+${S} .cpt-file-label {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+${S} .cpt-file {
+  width: 100%;
+  padding: 18px 16px;
+  border: 2px dashed #d9b9bb;
+  border-radius: 10px;
+  background: var(--red-tint);
+  font-size: 13px;
+  color: var(--ink-soft);
+  cursor: pointer;
+  transition: border-color 0.15s, background-color 0.15s;
+}
+
+${S} .cpt-file:hover {
+  border-color: var(--red);
+  background: #f8e4e5;
+}
+
+${S} .cpt-file::file-selector-button {
+  margin-right: 14px;
+  padding: 8px 14px;
+  border: 1px solid var(--red);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--red);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s, color 0.15s;
+}
+
+${S} .cpt-file:hover::file-selector-button {
+  background: var(--red);
+  color: #fff;
+}
+
+/* ---------- Footer & buttons ---------- */
+
+${S} .cpt-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 24px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-alt);
+}
+
+${S} .cpt-btn {
+  padding: 10px 20px;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s, border-color 0.15s, box-shadow 0.15s, transform 0.1s;
+}
+
+${S} .cpt-btn:active {
+  transform: scale(0.98);
+}
+
+${S} .cpt-btn:focus-visible,
+${S} .cpt-file:focus-visible {
+  outline: 2px solid var(--red);
+  outline-offset: 2px;
+}
+
+${S} .cpt-close:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+${S} .cpt-btn-secondary {
+  border: 1px solid #d4d2d0;
+  background: #fff;
+  color: var(--ink);
+}
+
+${S} .cpt-btn-secondary:hover {
+  border-color: var(--red);
+  background: var(--red-tint);
+  color: var(--red);
+}
+
+${S} .cpt-btn-primary {
+  border: 1px solid var(--red);
+  background: var(--red);
+  color: #fff;
+  box-shadow: 0 1px 2px rgba(140, 32, 38, 0.4);
+}
+
+${S} .cpt-btn-primary:hover {
+  background: var(--red-dark);
+  border-color: var(--red-dark);
+}
+
+${S} .cpt-btn-primary:disabled {
+  background: #c9c6c5;
+  border-color: #c9c6c5;
+  box-shadow: none;
+  cursor: not-allowed;
+  transform: none;
+}
+
+/* ---------- Running card ---------- */
+
+${S} .cpt-card {
+  width: min(440px, calc(100vw - 40px));
+  padding: 26px 30px;
+  border-radius: 10px;
+  background: #fff;
+  color: #1f2937;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.45);
+  text-align: center;
+}
+
+${S} .cpt-spinner {
+  width: 34px;
+  height: 34px;
+  margin: 0 auto 14px;
+  border: 4px solid #e5e7eb;
+  border-top-color: var(--red);
+  border-radius: 50%;
+  animation: cptApplyStylesSpin 0.9s linear infinite;
+}
+
+${S} .cpt-card-title {
+  margin: 0 0 8px;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+${S} .cpt-card-detail {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.45;
+  color: #4b5563;
+}
+
+${S} .cpt-dismiss {
+  display: none;
+  margin: 16px auto 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: #6b7280;
+  font-size: 12px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+${S} .cpt-dismiss.cpt-visible {
+  display: block;
+}
+
+/* ---------- Completion summary ---------- */
+
+${S} .cpt-summary {
+  margin-bottom: 20px;
+  text-align: center;
+}
+
+${S} .cpt-summary-icon {
+  width: 42px;
+  height: 42px;
+  margin: 0 auto 12px;
+  border-radius: 50%;
+  background: #2e9e55;
+  color: #fff;
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 42px;
+}
+
+${S} .cpt-summary-icon.cpt-error {
+  background: var(--red);
+}
+
+${S} .cpt-summary-title {
+  margin: 0 0 6px;
+  font-size: 18px;
+  font-weight: 700;
+  color: #1f2937;
+}
+
+${S} .cpt-summary-detail {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.45;
+  color: #4b5563;
+}
+
+${S} .cpt-list {
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid #eceae9;
+  border-radius: 10px;
+}
+
+${S} .cpt-list-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+}
+
+${S} .cpt-list-row + .cpt-list-row {
+  border-top: 1px solid #eceae9;
+}
+
+${S} .cpt-list-row-info {
+  min-width: 0;
+}
+
+${S} .cpt-list-row-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: #1f2937;
+}
+
+${S} .cpt-list-row-meta {
+  margin-top: 2px;
+  font-size: 12px;
+  color: #6b7280;
+}
+
+${S} .cpt-badge {
+  flex-shrink: 0;
+  display: inline-block;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+${S} .cpt-badge-success {
+  background: #e8f5e9;
+  border: 1px solid #a5d6a7;
+  color: #2e7d32;
+}
+
+${S} .cpt-badge-warning {
+  background: #fff3e0;
+  border: 1px solid #ffcc80;
+  color: #b45309;
+}
+
+${S} .cpt-badge-error {
+  background: var(--red-tint);
+  border: 1px solid var(--red-tint-border);
+  color: var(--red);
+}
+
+@keyframes cptApplyStylesSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ${S} * {
+    transition: none !important;
+  }
+
+  ${S} .cpt-spinner {
+    animation-duration: 2.4s;
+  }
+}
+`;
+    document.head.appendChild(style);
+  }
+
   /**
    * Create and show the overlay UI
    */
   function createOverlay() {
+    ensureStyles();
+
     const overlay = document.createElement('div');
     overlay.id = OVERLAY_ID;
-    overlay.style.cssText = `
-      position: fixed;
-      top: 0;
-      left: 0;
-      right: 0;
-      bottom: 0;
-      background: rgba(0, 0, 0, 0.5);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      z-index: 2147483647;
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    `;
+    overlay.innerHTML = `
+      <div class="cpt-modal" role="dialog" aria-modal="true" aria-labelledby="cp-toolkit-amc-title">
+        <div class="cpt-header">
+          <h2 class="cpt-title" id="cp-toolkit-amc-title">Apply Colors from Figma</h2>
+          <button type="button" id="cp-toolkit-amc-close" class="cpt-close" aria-label="Close">&times;</button>
+        </div>
 
-    const modal = document.createElement('div');
-    modal.style.cssText = `
-      background: #fff;
-      border-radius: 8px;
-      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.24);
-      width: 600px;
-      max-width: 90vw;
-      max-height: 85vh;
-      display: flex;
-      flex-direction: column;
-      overflow: hidden;
-    `;
-
-    // Header
-    const header = document.createElement('div');
-    header.style.cssText = `
-      padding: 16px 20px;
-      border-bottom: 1px solid #e0e0e0;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-    `;
-    header.innerHTML = `
-      <h2 style="margin: 0; font-size: 18px; font-weight: 600; color: #333;">Apply Colors from Figma</h2>
-      <button id="cp-toolkit-amc-close" style="background: none; border: none; font-size: 24px; cursor: pointer; color: #666; padding: 0; line-height: 1;">&times;</button>
-    `;
-
-    // Content
-    const content = document.createElement('div');
-    content.style.cssText = `
-      padding: 20px;
-      flex: 1;
-      overflow-y: auto;
-    `;
-
-    content.innerHTML = `
-      <!-- Create Base Skins Section -->
-      <div style="margin-bottom: 16px; border: 1px solid #e0e0e0; border-radius: 6px; overflow: hidden;">
-        <div id="cp-toolkit-amc-skins-toggle" style="
-          padding: 12px 16px;
-          background: #f8f8f8;
-          cursor: pointer;
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          user-select: none;
-        ">
-          <div style="display: flex; align-items: center; gap: 8px;">
-            <input type="checkbox" id="cp-toolkit-amc-create-skins" style="margin: 0; cursor: pointer;">
-            <label for="cp-toolkit-amc-create-skins" style="font-weight: 500; color: #333; cursor: pointer;">Create Base Skins</label>
+        <div class="cpt-body">
+          <!-- Create Base Skins Section -->
+          <div class="cpt-skins">
+            <div id="cp-toolkit-amc-skins-toggle" class="cpt-skins-toggle">
+              <div class="cpt-skins-check">
+                <input type="checkbox" id="cp-toolkit-amc-create-skins">
+                <label for="cp-toolkit-amc-create-skins">Create Base Skins</label>
+              </div>
+              <span id="cp-toolkit-amc-skins-arrow" class="cpt-skins-arrow">▼</span>
+            </div>
+            <div id="cp-toolkit-amc-skins-content" class="cpt-skins-content">
+              <p class="cpt-skins-desc">
+                Creates 6 widget skins: <strong>Default</strong>, <strong>Features</strong>, <strong>Mega Menu</strong>, <strong>Graphic Buttons</strong>, <strong>Footer</strong>, <strong>Powered By</strong>
+              </p>
+              <div class="cpt-prefix-row">
+                <label for="cp-toolkit-amc-year">Name prefix (optional):</label>
+                <input type="text" id="cp-toolkit-amc-year" class="cpt-input" placeholder="e.g., 2026 or 2026 - DHP" maxlength="20">
+              </div>
+              <p class="cpt-skins-hint">
+                Skins will be named like "2026 - Default" or "2026 - DHP - Default". Leave blank for just "Default".
+              </p>
+            </div>
           </div>
-          <span id="cp-toolkit-amc-skins-arrow" style="color: #666; transition: transform 0.2s;">▼</span>
-        </div>
-        <div id="cp-toolkit-amc-skins-content" style="display: none; padding: 16px; border-top: 1px solid #e0e0e0; background: #fff;">
-          <p style="margin: 0 0 12px; color: #666; font-size: 13px;">
-            Creates 6 widget skins: <strong>Default</strong>, <strong>Features</strong>, <strong>Mega Menu</strong>, <strong>Graphic Buttons</strong>, <strong>Footer</strong>, <strong>Powered By</strong>
-          </p>
-          <div style="display: flex; align-items: center; gap: 12px;">
-            <label style="font-size: 13px; color: #555; white-space: nowrap;">Name prefix (optional):</label>
-            <input type="text" id="cp-toolkit-amc-year" placeholder="e.g., 2026 or 2026 - DHP" maxlength="20"
-              style="padding: 8px 12px; border: 1px solid #ccc; border-radius: 4px; font-size: 14px; width: 185px;">
+
+          <p class="cpt-intro">Upload a Figma JSON export to automatically apply colors and font styles:</p>
+          <div class="cpt-mapping">
+            Upload the JSON from the <strong>CivicPlus Theme Exporter</strong> Figma plugin. It sets module colors, tables, typography, main nav and sidebar styles, then saves the theme.
           </div>
-          <p style="margin: 12px 0 0; color: #888; font-size: 12px; font-style: italic;">
-            Skins will be named like "2026 - Default" or "2026 - DHP - Default". Leave blank for just "Default".
-          </p>
+          <p class="cpt-note">All styles are applied directly to theme SiteStyles/MenuStyles and saved automatically.</p>
+
+          <div>
+            <label class="cpt-file-label" for="cp-toolkit-amc-file">Select Figma JSON File</label>
+            <input type="file" id="cp-toolkit-amc-file" class="cpt-file" accept=".json,application/json">
+          </div>
+        </div>
+
+        <div class="cpt-footer">
+          <button type="button" id="cp-toolkit-amc-cancel" class="cpt-btn cpt-btn-secondary">Cancel</button>
+          <button type="button" id="cp-toolkit-amc-start" class="cpt-btn cpt-btn-primary" disabled>Apply Colors</button>
         </div>
       </div>
-
-      <p style="margin: 0 0 12px; color: #555; font-size: 14px;">
-        Upload a Figma JSON export to automatically apply colors and font styles:
-      </p>
-      <ul style="margin: 0 0 16px; padding-left: 20px; color: #666; font-size: 13px; line-height: 1.6;">
-        <li><strong>Module Colors:</strong> Rectangle 7–19 → Module_Color 1–13</li>
-        <li><strong>Tables:</strong> Rectangle 28 (header bg/border), 33 (wrapper bg/border), 37 (alt rows bg/border), "one" (header font)</li>
-        <li><strong>Typography:</strong> "headline" → h1, "subhead-1" → h2, "subhead-2" → h3, "normal-text" → body, "link" → links</li>
-        <li><strong>Main Nav:</strong> "nav-item" → Main Item font color, family, size</li>
-        <li><strong>Secondary Nav:</strong> Rectangle 53 (sidebar bg), 54/57/61/67 (level backgrounds), "sub-navigation-links" (fonts)</li>
-      </ul>
-      <p style="margin: 0 0 16px; color: #888; font-size: 12px; font-style: italic;">
-        All styles are applied directly to theme SiteStyles/MenuStyles and saved automatically.
-      </p>
-
-      <div style="margin-bottom: 16px;">
-        <label style="display: block; margin-bottom: 8px; font-weight: 500; color: #333;">Select Figma JSON File</label>
-        <input type="file" id="cp-toolkit-amc-file" accept=".json,application/json"
-          style="width: 100%; padding: 10px; border: 2px dashed #ccc; border-radius: 6px; cursor: pointer; box-sizing: border-box;">
-      </div>
-
-      <div id="cp-toolkit-amc-log" style="
-        background: #f5f5f5;
-        border: 1px solid #e0e0e0;
-        border-radius: 6px;
-        padding: 12px;
-        max-height: 250px;
-        overflow-y: auto;
-        font-family: 'Monaco', 'Consolas', monospace;
-        font-size: 12px;
-        color: #333;
-        display: none;
-      "></div>
-
-      <div id="cp-toolkit-amc-progress" style="display: none;">
-        <div id="cp-toolkit-amc-progress-text" style="
-          font-size: 14px;
-          color: #333;
-          font-weight: 500;
-          margin-bottom: 4px;
-        "></div>
-        <div style="
-          width: 100%;
-          height: 8px;
-          background: #e0e0e0;
-          border-radius: 4px;
-          margin: 8px 0 16px;
-          overflow: hidden;
-        ">
-          <div id="cp-toolkit-amc-progress-bar" style="
-            height: 100%;
-            background: #af282f;
-            border-radius: 4px;
-            transition: width 0.3s;
-            width: 0%;
-          "></div>
-        </div>
-        <div id="cp-toolkit-amc-progress-log" style="
-          background: #f5f5f5;
-          border: 1px solid #e0e0e0;
-          border-radius: 6px;
-          padding: 12px;
-          max-height: 300px;
-          overflow-y: auto;
-          font-family: 'Monaco', 'Consolas', monospace;
-          font-size: 12px;
-          color: #333;
-        "></div>
-      </div>
     `;
-
-    // Footer
-    const footer = document.createElement('div');
-    footer.style.cssText = `
-      padding: 16px 20px;
-      border-top: 1px solid #e0e0e0;
-      display: flex;
-      justify-content: flex-end;
-      gap: 12px;
-    `;
-
-    footer.innerHTML = `
-      <button id="cp-toolkit-amc-cancel" style="
-        padding: 10px 20px;
-        border: 1px solid #ccc;
-        border-radius: 6px;
-        background: #fff;
-        color: #333;
-        font-size: 14px;
-        cursor: pointer;
-      ">Cancel</button>
-      <button id="cp-toolkit-amc-start" style="
-        padding: 10px 20px;
-        border: none;
-        border-radius: 6px;
-        background: #af282f;
-        color: #fff;
-        font-size: 14px;
-        font-weight: 500;
-        cursor: pointer;
-      ">Apply Colors</button>
-    `;
-
-    modal.appendChild(header);
-    modal.appendChild(content);
-    modal.appendChild(footer);
-    overlay.appendChild(modal);
     document.body.appendChild(overlay);
 
     // Event listeners
@@ -1845,7 +2355,6 @@
     const cancelBtn = document.getElementById('cp-toolkit-amc-cancel');
     const startBtn = document.getElementById('cp-toolkit-amc-start');
     const fileInput = document.getElementById('cp-toolkit-amc-file');
-    const logEl = document.getElementById('cp-toolkit-amc-log');
 
     // Skin creation UI elements
     const skinsToggle = document.getElementById('cp-toolkit-amc-skins-toggle');
@@ -1854,21 +2363,38 @@
     const skinsArrow = document.getElementById('cp-toolkit-amc-skins-arrow');
     const yearInput = document.getElementById('cp-toolkit-amc-year');
 
-    // Progress view elements
-    const progressSection = document.getElementById('cp-toolkit-amc-progress');
-    const progressText = document.getElementById('cp-toolkit-amc-progress-text');
-    const progressBar = document.getElementById('cp-toolkit-amc-progress-bar');
-    const progressLog = document.getElementById('cp-toolkit-amc-progress-log');
+    // 'setup' → 'running' → 'done'. Escape is ignored while running.
+    let phase = 'setup';
+    let dismissed = false;
+    let progressText = null;
 
     function closeOverlay() {
+      document.removeEventListener('keydown', onKeydown, true);
       overlay.remove();
+    }
+
+    function onKeydown(e) {
+      if (e.key === 'Escape' && phase !== 'running') {
+        e.stopPropagation();
+        closeOverlay();
+      }
+    }
+
+    function hardReload() {
+      const url = new URL(window.location.href);
+      url.searchParams.set('_t', Date.now());
+      window.location.href = url.toString();
     }
 
     closeBtn.addEventListener('click', closeOverlay);
     cancelBtn.addEventListener('click', closeOverlay);
-    overlay.addEventListener('click', (e) => {
-      if (e.target === overlay) closeOverlay();
-    });
+    document.addEventListener('keydown', onKeydown, true);
+
+    // Apply needs a file or skin creation to do anything
+    function syncStartEnabled() {
+      startBtn.disabled = !(fileInput.files.length > 0 || skinsCheckbox.checked);
+    }
+    fileInput.addEventListener('change', syncStartEnabled);
 
     // Toggle skins section visibility when checkbox changes
     skinsCheckbox.addEventListener('change', () => {
@@ -1878,6 +2404,7 @@
       if (isChecked) {
         yearInput.focus();
       }
+      syncStartEnabled();
     });
 
     // Also toggle when clicking the header area (but not the checkbox itself)
@@ -1888,21 +2415,73 @@
       }
     });
 
-    // Logging function
+    // ==================== RESULT GROUPS ====================
+    // Rows on the completion screen. Log lines are tallied into whichever group
+    // is active when they're written.
+    const groups = {
+      skins: { name: 'Base Skins', meta: '' },
+      modules: { name: 'Module Colors', meta: 'Rectangle 7–19 → Module Color 1–13' },
+      tables: { name: 'Table Styles', meta: 'Headers, wrapper, alternate rows, borders' },
+      typography: { name: 'Typography', meta: 'Body text, headings and links' },
+      navigation: { name: 'Navigation', meta: 'Main nav, secondary nav levels and sidebar' }
+    };
+    Object.keys(groups).forEach(key => {
+      Object.assign(groups[key], { used: false, applied: 0, failed: 0, missing: [] });
+    });
+    let currentGroup = null;
+    let skinsCreated = 0;
+
+    function startGroup(key) {
+      currentGroup = groups[key];
+      currentGroup.used = true;
+    }
+
+    // Record a Figma node that wasn't in the file, e.g. 'Rectangle 9 (Module Color 3)' → 'Rectangle 9'
+    function markMissing(item) {
+      if (currentGroup) currentGroup.missing.push(item.replace(/\s*\([^)]*\)$/, ''));
+    }
+
+    function recordSkinResults(results) {
+      const g = groups.skins;
+      g.used = true;
+      skinsCreated = results.created;
+      g.applied = results.created + results.skipped;
+      g.failed = results.failed;
+      const parts = [];
+      if (results.created) parts.push(`${results.created} created`);
+      if (results.skipped) parts.push(`${results.skipped} already existed`);
+      if (results.failed) parts.push(`${results.failed} failed`);
+      if (parts.length === 0) {
+        g.failed = 1;
+        parts.push('Design Center wasn’t ready, so no skins were created');
+      }
+      g.meta = parts.join(' · ');
+    }
+
+    function groupStatus(g) {
+      if (g.failed > 0) return { cls: 'cpt-badge-error', label: 'Errors' };
+      if (g.missing.length > 0) return { cls: 'cpt-badge-warning', label: g.applied > 0 ? 'Partial' : 'Not found' };
+      if (g.applied > 0) return { cls: 'cpt-badge-success', label: 'Applied' };
+      return { cls: 'cpt-badge-warning', label: 'No changes' };
+    }
+
+    function groupMeta(g) {
+      const missing = [...new Set(g.missing)];
+      const parts = [];
+      if (g.failed > 0 && g !== groups.skins) parts.push(`${g.failed} couldn’t be set (see console)`);
+      if (missing.length > 0) {
+        const more = missing.length > 3 ? ` and ${missing.length - 3} more` : '';
+        parts.push(`Not in the file: ${missing.slice(0, 3).join(', ')}${more}`);
+      }
+      return parts.length ? parts.join(' · ') : g.meta;
+    }
+
+    // Logging function — details go to the console; the UI shows the per-group summary
     function log(message, type = 'info') {
-      const targetLog = progressSection.style.display !== 'none' ? progressLog : logEl;
-      if (targetLog === logEl) targetLog.style.display = 'block';
-      const line = document.createElement('div');
-      line.style.cssText = `
-        padding: 4px 0;
-        border-bottom: 1px solid #eee;
-        ${type === 'error' ? 'color: #d32f2f;' : ''}
-        ${type === 'success' ? 'color: #388e3c;' : ''}
-        ${type === 'warning' ? 'color: #f57c00;' : ''}
-      `;
-      line.textContent = message;
-      targetLog.appendChild(line);
-      targetLog.scrollTop = targetLog.scrollHeight;
+      if (currentGroup) {
+        if (type === 'success') currentGroup.applied++;
+        if (type === 'error') currentGroup.failed++;
+      }
       console.log(`${TOOL_NAME} ${message}`);
     }
 
@@ -1911,34 +2490,113 @@
       return new Promise(function(resolve) { setTimeout(resolve, 0); });
     }
 
-    function updateProgress(current, total, label) {
-      const pct = Math.round((current / total) * 100);
-      progressBar.style.width = pct + '%';
-      progressText.textContent = label || ('Processing step ' + current + ' of ' + total + '...');
+    function updateProgress(label) {
+      if (progressText) progressText.textContent = label;
     }
 
-    function enterProgressMode() {
-      // Update header title
-      const headerTitle = header.querySelector('h2');
-      if (headerTitle) headerTitle.textContent = 'Applying Styles...';
+    // ==================== SCREENS ====================
 
-      // Hide all body children except the progress section
-      const bodyChildren = content.children;
-      for (let i = 0; i < bodyChildren.length; i++) {
-        if (bodyChildren[i].id !== 'cp-toolkit-amc-progress') {
-          bodyChildren[i].style.display = 'none';
-        }
-      }
+    function showRunning(title) {
+      phase = 'running';
+      overlay.classList.add('cpt-dark');
+      overlay.innerHTML = `
+        <div class="cpt-card" role="alertdialog" aria-live="polite" aria-busy="true">
+          <div class="cpt-spinner"></div>
+          <p class="cpt-card-title"></p>
+          <p class="cpt-card-detail" id="cp-toolkit-amc-progress-text">Starting…</p>
+          <button type="button" class="cpt-dismiss">Dismiss</button>
+        </div>
+      `;
+      overlay.querySelector('.cpt-card-title').textContent = title;
+      progressText = overlay.querySelector('#cp-toolkit-amc-progress-text');
 
-      // Show progress section
-      progressSection.style.display = 'block';
-      progressLog.innerHTML = '';
-      progressBar.style.width = '0%';
-      progressBar.style.background = '#af282f';
-      progressText.textContent = 'Starting...';
+      // Escape hatch if the save hangs; the work itself keeps running
+      const dismissBtn = overlay.querySelector('.cpt-dismiss');
+      dismissBtn.addEventListener('click', () => {
+        dismissed = true;
+        closeOverlay();
+      });
+      setTimeout(() => dismissBtn.classList.add('cpt-visible'), 20000);
+    }
 
-      // Hide footer
-      footer.style.display = 'none';
+    /**
+     * Completion screen. All dynamic text is set via textContent.
+     * @param {object} opts - { ok, heading, title, detail, reload } — reload makes Done hard-refresh the page
+     */
+    function showDone(opts) {
+      if (dismissed) return;
+      phase = 'done';
+      overlay.innerHTML = `
+        <div class="cpt-modal cpt-modal-sm" role="dialog" aria-modal="true" aria-labelledby="cp-toolkit-amc-title">
+          <div class="cpt-header">
+            <h2 class="cpt-title" id="cp-toolkit-amc-title"></h2>
+            <button type="button" id="cp-toolkit-amc-close" class="cpt-close" aria-label="Close">&times;</button>
+          </div>
+          <div class="cpt-body">
+            <div class="cpt-summary">
+              <div class="cpt-summary-icon"></div>
+              <p class="cpt-summary-title"></p>
+              <p class="cpt-summary-detail"></p>
+            </div>
+            <div class="cpt-list"></div>
+          </div>
+          <div class="cpt-footer">
+            <button type="button" id="cp-toolkit-amc-done" class="cpt-btn cpt-btn-primary">Done</button>
+          </div>
+        </div>
+      `;
+
+      overlay.querySelector('.cpt-title').textContent = opts.heading;
+      const icon = overlay.querySelector('.cpt-summary-icon');
+      icon.textContent = opts.ok ? '✓' : '!';
+      if (!opts.ok) icon.classList.add('cpt-error');
+      overlay.querySelector('.cpt-summary-title').textContent = opts.title;
+      overlay.querySelector('.cpt-summary-detail').textContent = opts.detail;
+
+      const list = overlay.querySelector('.cpt-list');
+      const rows = Object.keys(groups).map(key => groups[key]).filter(g => g.used);
+      rows.forEach(g => {
+        const status = groupStatus(g);
+        const row = document.createElement('div');
+        row.className = 'cpt-list-row';
+        const info = document.createElement('div');
+        info.className = 'cpt-list-row-info';
+        const name = document.createElement('div');
+        name.className = 'cpt-list-row-name';
+        name.textContent = g.name;
+        const meta = document.createElement('div');
+        meta.className = 'cpt-list-row-meta';
+        meta.textContent = groupMeta(g);
+        if (g.missing.length > 3) meta.title = [...new Set(g.missing)].join(', ');
+        const badge = document.createElement('span');
+        badge.className = 'cpt-badge ' + status.cls;
+        badge.textContent = status.label;
+        info.appendChild(name);
+        info.appendChild(meta);
+        row.appendChild(info);
+        row.appendChild(badge);
+        list.appendChild(row);
+      });
+      if (rows.length === 0) list.style.display = 'none';
+
+      const doneBtn = overlay.querySelector('#cp-toolkit-amc-done');
+      doneBtn.addEventListener('click', opts.reload ? hardReload : closeOverlay);
+      overlay.querySelector('#cp-toolkit-amc-close').addEventListener('click', closeOverlay);
+      doneBtn.focus();
+    }
+
+    // Summary of a normal run; `detail` explains the save state
+    function showSummary(detail, reload) {
+      const used = Object.keys(groups).map(key => groups[key]).filter(g => g.used);
+      const anyFailed = used.some(g => g.failed > 0);
+      const appliedCount = used.filter(g => g.applied > 0).length;
+      showDone({
+        ok: !anyFailed,
+        heading: anyFailed ? 'Completed with Errors' : 'Styles Applied',
+        title: anyFailed ? 'Finished with errors' : `${appliedCount} group${appliedCount === 1 ? '' : 's'} applied`,
+        detail: anyFailed ? `Some styles couldn’t be set (details are in the browser console). ${detail}` : detail,
+        reload: reload
+      });
     }
 
     // Start button handler
@@ -1947,50 +2605,33 @@
       const shouldCreateSkins = skinsCheckbox.checked;
       const yearPrefix = yearInput.value.trim();
 
-      // Require either a file or skin creation to be selected
-      if (!file && !shouldCreateSkins) {
-        alert('Please select a Figma JSON file or enable "Create Base Skins".');
-        return;
-      }
+      // Button is disabled until one of these is chosen
+      if (!file && !shouldCreateSkins) return;
 
-      startBtn.disabled = true;
-
-      // Calculate total steps and enter progress mode
-      let totalSteps = 0;
-      if (shouldCreateSkins) totalSteps++;
-      if (file) totalSteps += 11; // parse, colors, tables, borders, adv-borders, text, secnav, sidebar, mainnav, secnavfont, save
-      let currentStep = 0;
-
-      enterProgressMode();
-      logEl.innerHTML = '';
+      showRunning(file ? 'Applying your styles…' : 'Creating base skins…');
 
       try {
         // ==================== CREATE BASE SKINS (if enabled) ====================
         if (shouldCreateSkins) {
-          currentStep++;
-          updateProgress(currentStep, totalSteps, 'Creating base skins...');
+          updateProgress('Creating base skins…');
           await tick();
           const skinResults = await createBaseSkins(yearPrefix, log);
-          if (skinResults.created > 0) {
-            log(`Base skins created successfully!`, 'success');
-          }
+          recordSkinResults(skinResults);
         }
 
-        // If no file selected but skins were created, refresh immediately
+        // Skin creation only: Done reloads so the new skins show up
         if (!file) {
           log('--- No Figma file selected - skin creation only ---');
-          progressBar.style.width = '100%';
-          progressBar.style.background = '#4CAF50';
-          progressText.textContent = 'Base skins created! Refreshing...';
-          const headerTitle = header.querySelector('h2');
-          if (headerTitle) headerTitle.textContent = 'Skins Created!';
-          log('Refreshing page to load new skins...', 'success');
-          window.location.reload();
+          showSummary(
+            skinsCreated > 0
+              ? 'Base skins were created. Click Done to reload Design Center and see them.'
+              : 'No new skins were created.',
+            skinsCreated > 0
+          );
           return;
         }
 
-        currentStep++;
-        updateProgress(currentStep, totalSteps, 'Parsing Figma JSON...');
+        updateProgress('Parsing Figma JSON…');
         await tick();
         log(`Reading file: ${file.name} (${file.size} bytes)`);
         const text = await readFileAsText(file);
@@ -2005,11 +2646,10 @@
 
         let totalApplied = 0;
         let totalFailed = 0;
-        const notFoundWarnings = []; // Track items not found in Figma file
 
         // ==================== APPLY MODULE COLORS ====================
-        currentStep++;
-        updateProgress(currentStep, totalSteps, 'Applying module colors...');
+        startGroup('modules');
+        updateProgress('Applying module colors…');
         await tick();
         log('--- Module Colors (Rectangle 7-19) ---');
         
@@ -2020,7 +2660,7 @@
 
           if (!node) {
             log(`${nodeName}: NOT FOUND`, 'warning');
-            notFoundWarnings.push(`${nodeName} (Module Color ${slot})`);
+            markMissing(`${nodeName} (Module Color ${slot})`);
             continue;
           }
 
@@ -2041,8 +2681,8 @@
         }
 
         // ==================== APPLY TABLE STYLES ====================
-        currentStep++;
-        updateProgress(currentStep, totalSteps, 'Applying table styles...');
+        startGroup('tables');
+        updateProgress('Applying table styles…');
         await tick();
         log('--- Table Styles (via SiteStyles) ---');
         
@@ -2052,7 +2692,7 @@
 
           if (!node) {
             log(`${nodeName}: NOT FOUND`, 'warning');
-            notFoundWarnings.push(`${nodeName} (Table Styles)`);
+            markMissing(`${nodeName} (Table Styles)`);
             continue;
           }
 
@@ -2075,8 +2715,7 @@
         }
 
         // ==================== APPLY BORDER STYLES ====================
-        currentStep++;
-        updateProgress(currentStep, totalSteps, 'Applying border styles...');
+        updateProgress('Applying border styles…');
         await tick();
         log('--- Border Styles (via SiteStyles) ---');
         
@@ -2086,7 +2725,7 @@
 
           if (!node) {
             log(`${nodeName}: NOT FOUND (border)`, 'warning');
-            notFoundWarnings.push(`${nodeName} (Border Styles)`);
+            markMissing(`${nodeName} (Border Styles)`);
             continue;
           }
 
@@ -2117,8 +2756,7 @@
         }
 
         // ==================== APPLY ADVANCED BORDER STYLES ====================
-        currentStep++;
-        updateProgress(currentStep, totalSteps, 'Applying advanced border styles...');
+        updateProgress('Applying advanced border styles…');
         await tick();
         log('--- Advanced Border Styles (via MiscellaneousStyles) ---');
 
@@ -2128,7 +2766,7 @@
 
           if (!node) {
             log(`${nodeName}: NOT FOUND (advanced border)`, 'warning');
-            notFoundWarnings.push(`${nodeName} (Advanced Border)`);
+            markMissing(`${nodeName} (Advanced Border)`);
             continue;
           }
 
@@ -2159,8 +2797,8 @@
         }
 
         // ==================== APPLY TEXT/FONT STYLES ====================
-        currentStep++;
-        updateProgress(currentStep, totalSteps, 'Applying text/font styles...');
+        startGroup('typography');
+        updateProgress('Applying text/font styles…');
         await tick();
         log('--- Text/Font Styles (via SiteStyles) ---');
 
@@ -2171,7 +2809,7 @@
 
           if (!node) {
             log(`"${nodeName}": NOT FOUND`, 'warning');
-            notFoundWarnings.push(`"${nodeName}" (Font Style)`);
+            markMissing(`"${nodeName}" (Font Style)`);
             continue;
           }
 
@@ -2204,8 +2842,8 @@
         }
 
         // ==================== APPLY SECONDARY NAV STYLES ====================
-        currentStep++;
-        updateProgress(currentStep, totalSteps, 'Applying secondary nav styles...');
+        startGroup('navigation');
+        updateProgress('Applying secondary nav styles…');
         await tick();
         log('--- Secondary Nav Styles (via MenuStyles) ---');
 
@@ -2250,7 +2888,7 @@
 
           if (!node) {
             log(`${nodeName}: NOT FOUND`, 'warning');
-            notFoundWarnings.push(`${nodeName} (Secondary Nav)`);
+            markMissing(`${nodeName} (Secondary Nav)`);
             continue;
           }
 
@@ -2273,8 +2911,7 @@
         }
 
         // ==================== APPLY SIDEBAR CONTAINER STYLES ====================
-        currentStep++;
-        updateProgress(currentStep, totalSteps, 'Applying sidebar container styles...');
+        updateProgress('Applying sidebar container styles…');
         await tick();
         log('--- Sidebar Container Styles (via ContainerStyles) ---');
 
@@ -2284,7 +2921,7 @@
 
           if (!node) {
             log(`${nodeName}: NOT FOUND`, 'warning');
-            notFoundWarnings.push(`${nodeName} (Sidebar Container)`);
+            markMissing(`${nodeName} (Sidebar Container)`);
             continue;
           }
 
@@ -2305,8 +2942,7 @@
         }
 
         // ==================== APPLY MAIN NAV FONT STYLES ====================
-        currentStep++;
-        updateProgress(currentStep, totalSteps, 'Applying main nav font styles...');
+        updateProgress('Applying main nav font styles…');
         await tick();
         log('--- Main Nav Font Styles (via MenuStyles) ---');
 
@@ -2317,7 +2953,7 @@
 
           if (!node) {
             log(`"${nodeName}": NOT FOUND`, 'warning');
-            notFoundWarnings.push(`"${nodeName}" (Main Nav Font)`);
+            markMissing(`"${nodeName}" (Main Nav Font)`);
             continue;
           }
 
@@ -2347,8 +2983,7 @@
         }
 
         // ==================== APPLY SECONDARY NAV FONT STYLES ====================
-        currentStep++;
-        updateProgress(currentStep, totalSteps, 'Applying secondary nav font styles...');
+        updateProgress('Applying secondary nav font styles…');
         await tick();
         log('--- Secondary Nav Font Styles (via MenuStyles) ---');
 
@@ -2359,7 +2994,7 @@
 
           if (!node) {
             log(`"${nodeName}": NOT FOUND`, 'warning');
-            notFoundWarnings.push(`"${nodeName}" (Secondary Nav Font)`);
+            markMissing(`"${nodeName}" (Secondary Nav Font)`);
             continue;
           }
 
@@ -2386,90 +3021,127 @@
           }
         }
 
+        // ==================== APPLY SECONDARY NAV STATES (component designs) ====================
+        // Only present in exports from component-based designs. Runs last so each level's own
+        // hover/font colors win over the rectangle pattern and sub-navigation-links above.
+        const statesNode = findNodeByNameExact(figmaJson, 'secondary-nav-states');
+        if (statesNode && Array.isArray(statesNode.levels)) {
+          log('--- Secondary Nav States (per level, via MenuStyles) ---');
+          for (const mapping of SECONDARY_NAV_STATE_MAPPINGS) {
+            const state = statesNode.levels.find(l => l && l.level === mapping.level);
+            if (!state) {
+              log(`"${mapping.level}": not in secondary-nav-states`, 'warning');
+              continue;
+            }
+            const setResult = setSecondaryNavStateToMenuStyle(mapping.menuStyleIndex, state, mapping.setBackground);
+            if (setResult.success && setResult.applied.length > 0) {
+              log(`"${mapping.level}" → ${mapping.name} (MenuStyles[${mapping.menuStyleIndex}]): ${setResult.applied.join(', ')}`, 'success');
+              totalApplied++;
+            } else if (setResult.success) {
+              log(`"${mapping.level}" → ${mapping.name}: Found but no values to apply`, 'warning');
+            } else {
+              log(`"${mapping.level}" → ${mapping.name}: Failed - ${setResult.reason}`, 'error');
+              totalFailed++;
+            }
+          }
+        } else {
+          // Component-version sidebar colors are exported as type COMPONENT. If those are here but
+          // the states entry isn't, the export came from an older plugin build: hover font colors
+          // and underlines aren't applied, and hovers fall back to the rectangle pattern.
+          const sidebarNode = findNodeByNameExact(figmaJson, 'Rectangle 53') || findNodeByNameExact(figmaJson, 'Rectangle 54');
+          if (sidebarNode && sidebarNode.type === 'COMPONENT') {
+            log('--- Secondary Nav States ---');
+            log('This export has no "secondary-nav-states", so hover font colors and underlines were not applied. Re-export from the latest CivicPlus Theme Exporter plugin.', 'warning');
+          }
+        }
+
         // ==================== SUMMARY & SAVE ====================
         log(`--- Summary: ${totalApplied} applied, ${totalFailed} failed ---`);
+        currentGroup = null;
 
-        // Deduplicate warnings (same rectangle might be checked multiple times)
-        const uniqueWarnings = [...new Set(notFoundWarnings)];
-
-        // Update progress bar to completion state
-        progressBar.style.width = '100%';
-        if (totalFailed > 0) {
-          progressBar.style.background = '#cc6600';
-          progressText.textContent = 'Completed with ' + totalFailed + ' error(s). ' + totalApplied + ' applied.';
-        } else {
-          progressBar.style.background = '#4CAF50';
-          progressText.textContent = 'All styles applied successfully! (' + totalApplied + ' total)';
-        }
-
-        const completionTitle = header.querySelector('h2');
-        if (completionTitle) completionTitle.textContent = totalFailed > 0 ? 'Completed with Errors' : 'Styles Applied!';
-
-        // Auto-save and refresh after save completes
-        if (totalApplied > 0 && typeof saveTheme === 'function') {
-          currentStep++;
-          updateProgress(currentStep, totalSteps, 'Saving theme...');
-          await tick();
-          log('Saving theme...');
-
-          // Use setTimeout to let the UI update before calling save
-          setTimeout(() => {
-            try {
-              // Listen for AJAX complete to know when save is done
-              const onSaveComplete = () => {
-                $(document).off('ajaxComplete', onSaveComplete);
-                log('Theme saved!', 'success');
-
-                // Show warning alert BEFORE refresh if there are missing items
-                if (uniqueWarnings.length > 0) {
-                  const warningList = uniqueWarnings.map(w => `• ${w}`).join('\n');
-                  alert(`Apply Figma Styles\n\nThe following items were not found in the Figma file:\n\n${warningList}\n\nPage will refresh after you click OK.`);
-                }
-
-                log('Waiting for changes to propagate...', 'info');
-                progressBar.style.width = '100%';
-                progressBar.style.background = '#4CAF50';
-                progressText.textContent = 'Refreshing page...';
-                // Wait 2 seconds for server to propagate changes, then hard refresh
-                setTimeout(() => {
-                  const url = new URL(window.location.href);
-                  url.searchParams.set('_t', Date.now());
-                  window.location.href = url.toString();
-                }, 2000);
-              };
-              $(document).on('ajaxComplete', onSaveComplete);
-
-              // Call saveTheme - this triggers an async AJAX request
-              saveTheme();
-
-              // Fallback timeout in case ajaxComplete doesn't fire (15 seconds)
-              setTimeout(() => {
-                $(document).off('ajaxComplete', onSaveComplete);
-                log('Save timeout - refreshing anyway...', 'warning');
-                progressText.textContent = 'Refreshing page...';
-                const url = new URL(window.location.href);
-                url.searchParams.set('_t', Date.now());
-                window.location.href = url.toString();
-              }, 15000);
-            } catch (saveErr) {
-              log(`Save failed: ${saveErr.message}`, 'error');
-              progressBar.style.background = '#d32f2f';
-              progressText.textContent = 'Save failed: ' + saveErr.message;
-            }
-          }, 50);
+        if (totalApplied === 0) {
+          showDone({
+            ok: false,
+            heading: 'Nothing Applied',
+            title: 'Nothing was applied',
+            detail: 'Nothing in this file matched the theme, so nothing was saved. Check that it’s an export from the CivicPlus Theme Exporter plugin.',
+            reload: skinsCreated > 0
+          });
           return;
-        } else if (totalApplied > 0) {
-          log('saveTheme() not available - please save manually', 'warning');
         }
+
+        if (typeof saveTheme !== 'function') {
+          log('saveTheme() not available - please save manually', 'warning');
+          showSummary('The styles were applied but couldn’t be saved automatically. Save the theme in Design Center to keep them.', false);
+          return;
+        }
+
+        // Auto-save, then show the summary; Done hard-refreshes the page
+        updateProgress('Saving theme…');
+        await tick();
+        log('Saving theme...');
+
+        let saveSettled = false;
+        let saveFallback = null;
+
+        function onSaveComplete() {
+          if (saveSettled) return;
+          saveSettled = true;
+          $(document).off('ajaxComplete', onSaveComplete);
+          clearTimeout(saveFallback);
+          log('Theme saved!');
+          updateProgress('Theme saved. Finishing up…');
+          // Give the server a moment to propagate changes before Done reloads
+          setTimeout(() => {
+            showSummary('Your Figma styles were added to the current theme and saved. Click Done to reload Design Center and see them.', true);
+          }, 2000);
+        }
+
+        // Use setTimeout to let the UI update before calling save
+        setTimeout(() => {
+          try {
+            // Listen for AJAX complete to know when save is done
+            $(document).on('ajaxComplete', onSaveComplete);
+
+            // Call saveTheme - this triggers an async AJAX request
+            saveTheme();
+
+            // Fallback in case ajaxComplete doesn't fire (15 seconds)
+            saveFallback = setTimeout(() => {
+              if (saveSettled) return;
+              saveSettled = true;
+              $(document).off('ajaxComplete', onSaveComplete);
+              log('Save timeout - showing results anyway', 'warning');
+              showSummary('The save didn’t confirm in time. Click Done to reload and check that your changes stuck.', true);
+            }, 15000);
+          } catch (saveErr) {
+            saveSettled = true;
+            $(document).off('ajaxComplete', onSaveComplete);
+            log(`Save failed: ${saveErr.message}`, 'error');
+            showDone({
+              ok: false,
+              heading: 'Save Failed',
+              title: 'The theme wasn’t saved',
+              detail: `${saveErr.message}. The styles are still applied on this page, so try saving the theme from Design Center.`,
+              reload: false
+            });
+          }
+        }, 50);
 
       } catch (err) {
         log(`Error: ${err.message}`, 'error');
         console.error(TOOL_NAME, err);
-        progressBar.style.width = '100%';
-        progressBar.style.background = '#d32f2f';
-        progressText.textContent = 'Error: ' + err.message;
-        const errorTitle = header.querySelector('h2');
-        if (errorTitle) errorTitle.textContent = 'Error';
+        // Base skins are created on the server before the file is read, so they
+        // exist even when styling fails — reload so they show up.
+        showDone({
+          ok: false,
+          heading: 'Error',
+          title: 'Couldn’t apply styles',
+          detail: skinsCreated > 0
+            ? `${err.message}. No styles were applied, but ${skinsCreated} base skin${skinsCreated === 1 ? ' was' : 's were'} already created. Click Done to reload and see them.`
+            : `${err.message}. Nothing was saved.`,
+          reload: skinsCreated > 0
+        });
       }
     });
 
