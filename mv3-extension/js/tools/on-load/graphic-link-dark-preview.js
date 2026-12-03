@@ -1,27 +1,28 @@
 (function loadTool() {
   var thisTool = "graphic-link-dark-preview";
-  var STATE_KEY = "cp-graphic-link-dark-preview";
   var BUTTON_ID = "cp-gl-dark-preview-btn";
   var STYLE_ID = "cp-gl-dark-preview-style";
   var BODY_CLASS = "cp-gl-dark-preview";
 
-  chrome.storage.local.get([thisTool, STATE_KEY], function(stored) {
+  chrome.storage.local.get(thisTool, function(stored) {
     detect_if_cp_site(function() {
       if (stored[thisTool] === false) return;
       if (window.location.pathname.toLowerCase().indexOf("/admin/graphiclinks.aspx") !== 0) return;
 
       try {
-        var dark = stored[STATE_KEY] === true;
+        // Not saved: the list always opens with the dark background off.
+        var dark = false;
 
-        // Only the link images get a background. White or very light images are
-        // invisible on the page's pale background, so the dark box behind each
-        // image makes them readable. The control arrows and other images are
-        // left alone.
+        // The whole link row is darkened, because white or very light link images
+        // are invisible on the page's pale background. The row text is made white
+        // so it stays readable. data-item="dragdrop" is on every row from the start;
+        // ui-sortable-handle is added to it once the list's sorting is set up.
         if (!document.getElementById(STYLE_ID)) {
           var style = document.createElement("style");
           style.id = STYLE_ID;
           style.textContent =
-            "body." + BODY_CLASS + " img.graphicButtonLink { background-color: #2b2b2b !important; }";
+            "body." + BODY_CLASS + " tr.ui-sortable-handle, " +
+            "body." + BODY_CLASS + " tr[data-item=\"dragdrop\"] { background-color: #2b2b2b !important; color: #fff !important; }";
           (document.head || document.documentElement).appendChild(style);
         }
 
@@ -52,17 +53,10 @@
             btn.id = BUTTON_ID;
             btn.className = "cp-button";
             btn.style.marginLeft = "5px";
-            btn.title = "Put a dark background behind the link images so white images can be seen";
+            btn.title = "Put a dark background behind the link rows so white images can be seen";
             btn.addEventListener("click", function() {
               dark = !dark;
               applyState();
-              try {
-                var update = {};
-                update[STATE_KEY] = dark;
-                chrome.storage.local.set(update);
-              } catch (e) {
-                console.warn("[CP Toolkit](" + thisTool + ") could not save state:", e);
-              }
             });
           }
 
@@ -73,9 +67,8 @@
           return true;
         }
 
-        // Apply the remembered state right away, then place the button. Import Item can
-        // appear a moment after Add Item, so keep checking briefly and stay after it.
-        applyState();
+        // Place the button. Import Item can appear a moment after Add Item,
+        // so keep checking briefly and stay after it.
         var tries = 0;
         var timer = setInterval(function() {
           ensureButton();
