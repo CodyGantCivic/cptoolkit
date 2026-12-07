@@ -18,6 +18,8 @@
  *   - "one" → Table Header Cells (column, row, alternate rows) FontColor only
  * - Apply SIDEBAR CONTAINER styles from rectangles (via DesignCenter.themeJSON.ContainerStyles):
  *   - Rectangle 53 → .siteSidebar ContainerStyle BackgroundColor
+ *   - "content-area" → #mainWrapTS Background, Border (corner radii) and Shadow fields
+ *   - "feature-column" → #featureColumn advanced styles: desktop-only border-left divider
  * - Apply MAIN NAV styles from Figma text nodes (via DesignCenter.themeJSON.MenuStyles):
  *   - "nav-item" → MainMainItem FontColor, FontFamily, FontSize
  * - Apply SECONDARY NAV styles from rectangles (via DesignCenter.themeJSON.MenuStyles):
@@ -51,7 +53,8 @@
  *   2  = MainMenuWrapper (menu wrapper)
  *   3  = MainMenuItem (dropdown menu item)
  *   4  = MainSubMenuIndicator (sub-menu indicators)
- *   5  = MegaMenuWrapper (mega menu wrapper)
+ *   5  = MegaMenuWrapper (mega menu wrapper) - gets BackgroundColor + advanced border-radius /
+ *        box-shadow from the Figma "mega-menu" entry
  *   6  = MegaMenuColumnSeparator (mega menu column separator)
  *
  *   Secondary Navigation:
@@ -1021,6 +1024,67 @@
     }
   }
 
+  // The server rejects menu advanced styles longer than this (see helpers/advanced-styles-limits.js)
+  const MENU_ADVANCED_STYLES_LIMIT = 1000;
+
+  /**
+   * Set CSS declarations in a MenuStyle entry's advanced styles (MiscellaneousStyles).
+   * Replaces an existing declaration of the same property instead of adding a duplicate, and
+   * leaves every other declaration alone. Only the exact property is replaced: "border-radius"
+   * doesn't touch "border-top-left-radius", "padding" doesn't touch "padding-top".
+   * @param {number} menuStyleIndex - Index in DesignCenter.themeJSON.MenuStyles array
+   * @param {object} declarations - { 'border-radius': '0 0 10px 10px', 'box-shadow': '...' }
+   */
+  function setAdvancedCssToMenuStyle(menuStyleIndex, declarations) {
+    if (typeof DesignCenter === 'undefined' || !DesignCenter.themeJSON || !DesignCenter.themeJSON.MenuStyles) {
+      return { success: false, reason: 'DesignCenter.themeJSON.MenuStyles not available' };
+    }
+
+    const menuStyles = DesignCenter.themeJSON.MenuStyles;
+    if (menuStyleIndex < 0 || menuStyleIndex >= menuStyles.length) {
+      return { success: false, reason: `MenuStyle index ${menuStyleIndex} out of range (0-${menuStyles.length - 1})` };
+    }
+
+    try {
+      const style = menuStyles[menuStyleIndex];
+      let miscStyles = style.MiscellaneousStyles || '';
+      const applied = [];
+
+      for (const [property, value] of Object.entries(declarations || {})) {
+        if (!value) continue;
+        // Start of text or after ; } or whitespace, so a longer property name never matches.
+        // Only top-level declarations are replaced, not ones inside a nested rule's { }.
+        const existing = new RegExp('(^|[;}\\s])' + property.replace(/-/g, '\\-') + '\\s*:[^;{}]*;?', 'gi');
+        miscStyles = miscStyles.replace(existing, (match, before, offset, text) => {
+          const prefix = text.slice(0, offset);
+          const depth = (prefix.match(/{/g) || []).length - (prefix.match(/}/g) || []).length;
+          return depth > 0 ? match : before;
+        }).replace(/\n\s*\n/g, '\n').trim(); // no blank line where the old one was
+        if (miscStyles && !miscStyles.endsWith(';') && !miscStyles.endsWith('}')) miscStyles += ';';
+        miscStyles += (miscStyles ? '\n' : '') + `${property}: ${value};`;
+        applied.push(`${property}: ${value}`);
+      }
+
+      style.MiscellaneousStyles = miscStyles.trim();
+
+      // Mark as modified so saveTheme() will include it
+      if (typeof DesignCenter.recordStatus !== 'undefined') {
+        style.RecordStatus = DesignCenter.recordStatus.Modified;
+      } else {
+        style.RecordStatus = 2; // 2 = Modified
+      }
+
+      return {
+        success: true,
+        applied,
+        tooLong: style.MiscellaneousStyles.length > MENU_ADVANCED_STYLES_LIMIT,
+        length: style.MiscellaneousStyles.length
+      };
+    } catch (err) {
+      return { success: false, reason: err.message };
+    }
+  }
+
   /**
    * Set a color to a ContainerStyle entry by selector
    * @param {string} containerSelector - CSS selector to match (e.g., '.siteSidebar')
@@ -1091,6 +1155,138 @@
     } catch (err) {
       return { success: false, reason: err.message };
     }
+  }
+
+  // ==================== CONTAINER STYLES ====================
+  // #mainWrapTS (content area) and #featureColumn (feature divider) come from the plugin's
+  // "content-area" / "feature-column" entries.
+
+  // The container's style entry to write to. A container with a Wrapper added has two entries
+  // sharing one ID (WrapperDepth 0 = Wrapper, 1 = Inner); styles belong on the Inner one.
+  function containerStyleFor(selector) {
+    const containerStyles = DesignCenter.themeJSON.ContainerStyles;
+    const direct = document.querySelector(`${selector} > .contentContainerID`);
+    const any = direct || document.querySelector(`${selector} .contentContainerID`);
+    const id = any ? (any.textContent || '').trim() : '';
+    if (!id) return null;
+    let found = null;
+    for (const style of containerStyles) {
+      if (style.ContentContainerID === id && (!found || (style.WrapperDepth || 0) > (found.WrapperDepth || 0))) found = style;
+    }
+    return found;
+  }
+
+  function markModified(style) {
+    style.RecordStatus = typeof DesignCenter.recordStatus !== 'undefined' ? DesignCenter.recordStatus.Modified : 2;
+  }
+
+  // Container field values: corners are { Value, Unit: 1 } (px); shadow offsets, blur and spread
+  // are plain px numbers, and the five shadows are ShadowColor, ShadowColor2 ... ShadowColor5.
+  const CONTAINER_CORNERS = ['TopLeft', 'TopRight', 'BottomRight', 'BottomLeft'];
+  const CONTAINER_SHADOW_SLOTS = 5;
+
+  // Drop declarations of these properties from a container's own rule (the Advanced Styles text
+  // before the first "}"; later rules and media queries are left alone)
+  function removeOwnDeclarations(text, properties) {
+    const cut = text.indexOf('}');
+    let head = cut === -1 ? text : text.slice(0, cut);
+    const tail = cut === -1 ? '' : text.slice(cut);
+    properties.forEach(property => {
+      head = head.replace(ownDeclaration(property, 'gi'), (match, before) => before);
+    });
+    return head + tail;
+  }
+
+  // "property: value;" at the start of the text or after ; or whitespace (so "border-radius"
+  // never matches inside "border-top-left-radius"), plus the line break after it
+  function ownDeclaration(property, flags) {
+    return new RegExp('(^|[;\\s])' + property.replace(/-/g, '\\-') + '\\s*:[^;\\n]*;?[ \\t]*\\n?', flags);
+  }
+
+  /**
+   * #mainWrapTS from the plugin's "content-area" entry, in the container's own tabs:
+   * Background (BackgroundColor), Border (the four corner radii) and Shadow (up to five).
+   * The same properties are removed from its Advanced Styles, so leftovers from an earlier
+   * run can't override the fields.
+   * @param {object} entry - { background: '#ffffff', radius: [12, 12, 12, 12],
+   *                           shadows: [{ x, y, blur, spread, color, inset }] }
+   */
+  function setContentAreaFields(entry) {
+    if (typeof DesignCenter === 'undefined' || !DesignCenter.themeJSON || !DesignCenter.themeJSON.ContainerStyles) {
+      return { success: false, reason: 'DesignCenter.themeJSON.ContainerStyles not available' };
+    }
+    const style = containerStyleFor('#mainWrapTS');
+    if (!style) return { success: false, reason: 'Container #mainWrapTS not found on this page' };
+
+    const applied = [];
+    const replaced = [];
+    if (entry.background) {
+      style.BackgroundColor = entry.background;
+      applied.push(`Background ${entry.background}`);
+      replaced.push('background', 'background-color');
+    }
+    const radius = Array.isArray(entry.radius) && entry.radius.length === 4 ? entry.radius : null;
+    if (radius && radius.some(r => r > 0)) {
+      CONTAINER_CORNERS.forEach((corner, i) => {
+        style['BorderRadius' + corner] = { Value: Math.round((radius[i] || 0) * 100) / 100, Unit: 1 };
+      });
+      const same = radius.every(r => r === radius[0]);
+      applied.push(`Corners ${same ? radius[0] + 'px' : radius.map(r => r + 'px').join(' ')}`);
+      replaced.push('border-radius');
+    }
+    const shadows = Array.isArray(entry.shadows) ? entry.shadows.slice(0, CONTAINER_SHADOW_SLOTS) : [];
+    shadows.forEach((shadow, i) => {
+      const n = i === 0 ? '' : String(i + 1);
+      style['ShadowColor' + n] = shadow.color;
+      style['ShadowOffsetX' + n] = shadow.x || 0;
+      style['ShadowOffsetY' + n] = shadow.y || 0;
+      style['ShadowBlurRadius' + n] = shadow.blur || 0;
+      style['ShadowSpreadRadius' + n] = shadow.spread || 0;
+      style['ShadowInset' + n] = !!shadow.inset;
+      applied.push(`Shadow ${shadow.inset ? 'inset ' : ''}${shadow.x || 0}px ${shadow.y || 0}px ${shadow.blur || 0}px ${shadow.spread || 0}px ${shadow.color}`);
+    });
+    if (shadows.length) replaced.push('box-shadow');
+    if (!applied.length) return { success: false, reason: 'the export has no background, corners or shadow for it' };
+
+    const before = style.MiscellaneousStyles || '';
+    const after = removeOwnDeclarations(before, replaced);
+    if (after !== before) {
+      style.MiscellaneousStyles = after;
+      const ownRule = before.split('}')[0];
+      const removed = replaced.filter(property => ownDeclaration(property, 'i').test(ownRule));
+      applied.push(`removed ${removed.join(', ')} from Advanced Styles`);
+    }
+    markModified(style);
+    return { success: true, applied };
+  }
+
+  // Desktop-only divider on #featureColumn (only when the columns sit side by side). The block
+  // is written last and left open (the CMS closes the container's rule), and a block written by
+  // an earlier run is replaced rather than repeated.
+  const FEATURE_COLUMN_MEDIA = '(min-width: 63em)';
+  const FEATURE_COLUMN_MARGIN = '1.5em 0';
+
+  function setFeatureColumnDivider(borderLeft) {
+    if (typeof DesignCenter === 'undefined' || !DesignCenter.themeJSON || !DesignCenter.themeJSON.ContainerStyles) {
+      return { success: false, reason: 'DesignCenter.themeJSON.ContainerStyles not available' };
+    }
+    const style = containerStyleFor('#featureColumn');
+    if (!style) return { success: false, reason: 'Container #featureColumn not found on this page' };
+
+    const previous = /\s*\}\s*@media\s*\(min-width:\s*63em\)\s*\{\s*#featureColumn\s*\{[^{}]*\}\s*$/i;
+    const kept = (style.MiscellaneousStyles || '').replace(previous, '').replace(/\s+$/, '');
+    const block = [
+      '}',
+      '',
+      `@media ${FEATURE_COLUMN_MEDIA} {`,
+      '  #featureColumn {',
+      `    border-left: ${borderLeft};`,
+      `    margin: ${FEATURE_COLUMN_MARGIN};`,
+      '  }'
+    ].join('\n');
+    style.MiscellaneousStyles = (kept ? kept + '\n' : '') + block;
+    markModified(style);
+    return { success: true, applied: [`border-left: ${borderLeft}`, `margin: ${FEATURE_COLUMN_MARGIN}`] };
   }
 
   /**
@@ -1761,6 +1957,108 @@
     return results;
   }
 
+  // ==================== SAVE HELPERS ====================
+
+  // How long to wait for a save. Saving several new skins at once can take
+  // well over 15 s, and the save is confirmed as soon as it lands anyway.
+  const SAVE_TIMEOUT_MS = 45000;
+
+  /**
+   * Call the CMS saveTheme() and wait until it finishes. Resolves true when
+   * the save finished, false when it didn't within timeoutMs. Rejects if
+   * saveTheme() throws. The save counts as finished on the first of:
+   *  - jQuery ajaxStop: every request on the page is done
+   *  - a completed POST whose URL mentions "save": ajaxStop alone never
+   *    fires while some other request on the page is still open
+   *  - every skin that was new before the save has its real ID
+   * plus a second for the page to catch up.
+   */
+  function saveThemeAndWait(timeoutMs) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let poll = null;
+      const timer = setTimeout(() => finish(false), timeoutMs || SAVE_TIMEOUT_MS);
+      const events = 'ajaxStop.cptSaveWait ajaxComplete.cptSaveWait';
+
+      // New skins only get a real ID once the save has landed
+      const deleted = DesignCenter.recordStatus ? DesignCenter.recordStatus.Deleted : undefined;
+      const newSkinNames = (DesignCenter.themeJSON.WidgetSkins || [])
+        .filter(s => s.Name && !(s.WidgetSkinID > 0) && (deleted === undefined || s.RecordStatus !== deleted))
+        .map(s => s.Name);
+
+      function stopWatching() {
+        clearTimeout(timer);
+        clearInterval(poll);
+        $(document).off(events);
+      }
+
+      function finish(ok) {
+        if (settled) return;
+        settled = true;
+        stopWatching();
+        resolve(ok);
+      }
+
+      function finishSoon() {
+        if (settled) return;
+        stopWatching();
+        setTimeout(() => finish(true), 1000);
+      }
+
+      $(document).on('ajaxStop.cptSaveWait', finishSoon);
+      $(document).on('ajaxComplete.cptSaveWait', (event, xhr, settings) => {
+        if (settings && /post/i.test(settings.type || '') && /save/i.test(settings.url || '')) finishSoon();
+      });
+      if (newSkinNames.length > 0) {
+        poll = setInterval(() => {
+          const allSaved = newSkinNames.every(n => {
+            const skin = findLiveSkinByName(n);
+            return skin && skin.WidgetSkinID > 0;
+          });
+          if (allSaved) finishSoon();
+        }, 250);
+      }
+
+      try {
+        saveTheme();
+      } catch (e) {
+        settled = true;
+        stopWatching();
+        reject(e);
+      }
+    });
+  }
+
+  function findLiveSkinByName(name) {
+    const lower = name.toLowerCase();
+    const deleted = DesignCenter.recordStatus ? DesignCenter.recordStatus.Deleted : undefined;
+    return (DesignCenter.themeJSON.WidgetSkins || []).find(s =>
+      s.Name && s.Name.toLowerCase() === lower && (deleted === undefined || s.RecordStatus !== deleted)
+    ) || null;
+  }
+
+  /**
+   * After a save, new skins get their real IDs (they start at -1). Wait until
+   * every named skin that exists has one. Resolves with the names still
+   * without an ID when timeoutMs runs out (empty when all are ready).
+   */
+  async function waitForSkinIds(names, timeoutMs) {
+    const started = Date.now();
+    for (;;) {
+      const waiting = names.filter(n => {
+        const skin = findLiveSkinByName(n);
+        return skin && !(skin.WidgetSkinID > 0);
+      });
+      if (waiting.length === 0 || Date.now() - started > (timeoutMs || 15000)) return waiting;
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+  }
+
+  // Names the base skins get for a prefix, e.g. "2026 - Default"
+  function baseSkinNames(prefix) {
+    return BASE_SKIN_NAMES.map(n => (prefix ? `${prefix} - ${n}` : n));
+  }
+
   // ==================== UI CREATION ====================
 
   const STYLE_ID = 'cp-toolkit-apply-figma-styles-css';
@@ -2278,6 +2576,162 @@ ${S} .cpt-badge-error {
   }
 }
 
+/* ---------- Wizard steps ---------- */
+
+${S} [hidden] {
+  display: none !important;
+}
+
+${S} .cpt-steps {
+  display: flex;
+  gap: 6px;
+  margin: 0 0 18px;
+}
+
+${S} .cpt-steps span {
+  flex: 1;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: #f1efee;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-faint);
+  text-align: center;
+}
+
+${S} .cpt-steps span.cpt-past {
+  color: var(--ink-soft);
+}
+
+${S} .cpt-steps span.cpt-on {
+  background: var(--red-tint);
+  color: var(--red);
+}
+
+${S} .cpt-chain {
+  margin-top: 22px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+
+${S} .cpt-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0 0 10px;
+  font-size: 14px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+${S} .cpt-check input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  flex-shrink: 0;
+  accent-color: var(--red);
+  cursor: pointer;
+}
+
+${S} .cpt-check strong {
+  display: block;
+  font-weight: 600;
+}
+
+${S} .cpt-check-hint {
+  display: block;
+  font-size: 12px;
+  color: var(--ink-faint);
+}
+
+${S} .cpt-field {
+  margin: 0 0 16px;
+}
+
+${S} .cpt-field label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+${S} .cpt-field-hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--ink-faint);
+}
+
+${S} .cpt-sub {
+  margin: 0 0 18px 26px;
+}
+
+${S} .cpt-section-label {
+  margin: 20px 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+${S} .cpt-sd-skins {
+  border: 1px solid #eceae9;
+  border-radius: 10px;
+}
+
+${S} .cpt-sd-type {
+  padding: 10px 14px;
+}
+
+${S} .cpt-sd-type + .cpt-sd-type {
+  border-top: 1px solid #eceae9;
+}
+
+${S} .cpt-sd-type-name {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+${S} .cpt-sd-type-note {
+  font-weight: 400;
+  color: var(--ink-faint);
+}
+
+${S} .cpt-sd-type .cpt-check {
+  margin: 0 0 4px;
+  font-size: 13px;
+}
+
+${S} .cpt-sd-none {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-faint);
+}
+
+${S} .cpt-tag {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--red-tint);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--red);
+}
+
+${S} .cpt-list-heading {
+  padding: 8px 14px;
+  background: var(--surface-alt);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+
+${S} .cpt-list-heading + .cpt-list-row,
+${S} .cpt-list-row + .cpt-list-heading {
+  border-top: 1px solid #eceae9;
+}
+
 @media (prefers-reduced-motion: reduce) {
   ${S} * {
     transition: none !important;
@@ -2307,6 +2761,8 @@ ${S} .cpt-badge-error {
         </div>
 
         <div class="cpt-body">
+          <div class="cpt-steps" id="cp-toolkit-amc-steps" hidden></div>
+          <div class="cpt-step" data-step="figma">
           <!-- Create Base Skins Section -->
           <div class="cpt-skins">
             <div id="cp-toolkit-amc-skins-toggle" class="cpt-skins-toggle">
@@ -2340,6 +2796,24 @@ ${S} .cpt-badge-error {
             <label class="cpt-file-label" for="cp-toolkit-amc-file">Select Figma JSON File</label>
             <input type="file" id="cp-toolkit-amc-file" class="cpt-file" accept=".json,application/json">
           </div>
+
+          <!-- Optional later steps (shown only when their tools are loaded) -->
+          <div class="cpt-chain" id="cp-toolkit-amc-chain" hidden>
+            <p class="cpt-file-label">Then run</p>
+            <label class="cpt-check" id="cp-toolkit-amc-run-sd-row">
+              <input type="checkbox" id="cp-toolkit-amc-run-sd">
+              <span><strong>Setup Defaults V2</strong><span class="cpt-check-hint">Theme, container and widget skin defaults</span></span>
+            </label>
+            <label class="cpt-check" id="cp-toolkit-amc-run-gs-row">
+              <input type="checkbox" id="cp-toolkit-amc-run-gs">
+              <span><strong>Generate Skins</strong><span class="cpt-check-hint">Create or update widget skins from a skins JSON</span></span>
+            </label>
+            <p class="cpt-skins-hint">Steps run in order: Figma styles, Setup Defaults, then Generate Skins. Each one saves before the next starts.</p>
+          </div>
+          </div>
+
+          <div class="cpt-step" data-step="gs" hidden></div>
+          <div class="cpt-step" data-step="sd" hidden></div>
         </div>
 
         <div class="cpt-footer">
@@ -2387,13 +2861,14 @@ ${S} .cpt-badge-error {
     }
 
     closeBtn.addEventListener('click', closeOverlay);
-    cancelBtn.addEventListener('click', closeOverlay);
+    // Cancel on the first step, Back on later ones
+    cancelBtn.addEventListener('click', () => {
+      if (stepIndex === 0) closeOverlay();
+      else showStep(stepIndex - 1);
+    });
     document.addEventListener('keydown', onKeydown, true);
 
-    // Apply needs a file or skin creation to do anything
-    function syncStartEnabled() {
-      startBtn.disabled = !(fileInput.files.length > 0 || skinsCheckbox.checked);
-    }
+    // syncStartEnabled() is with the wizard code further down
     fileInput.addEventListener('change', syncStartEnabled);
 
     // Toggle skins section visibility when checkbox changes
@@ -2423,7 +2898,8 @@ ${S} .cpt-badge-error {
       modules: { name: 'Module Colors', meta: 'Rectangle 7–19 → Module Color 1–13' },
       tables: { name: 'Table Styles', meta: 'Headers, wrapper, alternate rows, borders' },
       typography: { name: 'Typography', meta: 'Body text, headings and links' },
-      navigation: { name: 'Navigation', meta: 'Main nav, secondary nav levels and sidebar' }
+      navigation: { name: 'Navigation', meta: 'Main nav, mega menu, secondary nav levels and sidebar' },
+      layout: { name: 'Page Layout', meta: 'Content area corners and background, feature column divider' }
     };
     Object.keys(groups).forEach(key => {
       Object.assign(groups[key], { used: false, applied: 0, failed: 0, missing: [] });
@@ -2490,8 +2966,11 @@ ${S} .cpt-badge-error {
       return new Promise(function(resolve) { setTimeout(resolve, 0); });
     }
 
+    // In a multi-step run this names the current step ("Step 2 of 3 · …")
+    let progressPrefix = '';
+
     function updateProgress(label) {
-      if (progressText) progressText.textContent = label;
+      if (progressText) progressText.textContent = progressPrefix + label;
     }
 
     // ==================== SCREENS ====================
@@ -2554,35 +3033,63 @@ ${S} .cpt-badge-error {
       overlay.querySelector('.cpt-summary-detail').textContent = opts.detail;
 
       const list = overlay.querySelector('.cpt-list');
-      const rows = Object.keys(groups).map(key => groups[key]).filter(g => g.used);
-      rows.forEach(g => {
-        const status = groupStatus(g);
+      let rowCount = 0;
+
+      function addRow(r) {
         const row = document.createElement('div');
         row.className = 'cpt-list-row';
         const info = document.createElement('div');
         info.className = 'cpt-list-row-info';
         const name = document.createElement('div');
         name.className = 'cpt-list-row-name';
-        name.textContent = g.name;
+        name.textContent = r.name;
         const meta = document.createElement('div');
         meta.className = 'cpt-list-row-meta';
-        meta.textContent = groupMeta(g);
-        if (g.missing.length > 3) meta.title = [...new Set(g.missing)].join(', ');
+        meta.textContent = r.meta;
+        if (r.title) meta.title = r.title;
         const badge = document.createElement('span');
-        badge.className = 'cpt-badge ' + status.cls;
-        badge.textContent = status.label;
+        badge.className = 'cpt-badge ' + r.cls;
+        badge.textContent = r.label;
         info.appendChild(name);
         info.appendChild(meta);
         row.appendChild(info);
         row.appendChild(badge);
         list.appendChild(row);
-      });
-      if (rows.length === 0) list.style.display = 'none';
+        rowCount++;
+      }
+
+      // opts.sections (multi-step runs): [{ title, rows: [{ name, meta, title, cls, label }] }]
+      if (opts.sections) {
+        opts.sections.forEach(section => {
+          const heading = document.createElement('div');
+          heading.className = 'cpt-list-heading';
+          heading.textContent = section.title;
+          list.appendChild(heading);
+          section.rows.forEach(addRow);
+        });
+      } else {
+        groupRows().forEach(addRow);
+      }
+      if (rowCount === 0) list.style.display = 'none';
 
       const doneBtn = overlay.querySelector('#cp-toolkit-amc-done');
       doneBtn.addEventListener('click', opts.reload ? hardReload : closeOverlay);
       overlay.querySelector('#cp-toolkit-amc-close').addEventListener('click', closeOverlay);
       doneBtn.focus();
+    }
+
+    // Completion rows for the Figma groups that ran
+    function groupRows() {
+      return Object.keys(groups).map(key => groups[key]).filter(g => g.used).map(g => {
+        const status = groupStatus(g);
+        return {
+          name: g.name,
+          meta: groupMeta(g),
+          title: g.missing.length > 3 ? [...new Set(g.missing)].join(', ') : '',
+          cls: status.cls,
+          label: status.label
+        };
+      });
     }
 
     // Summary of a normal run; `detail` explains the save state
@@ -2599,16 +3106,17 @@ ${S} .cpt-badge-error {
       });
     }
 
-    // Start button handler
-    startBtn.addEventListener('click', async () => {
-      const file = fileInput.files && fileInput.files[0];
-      const shouldCreateSkins = skinsCheckbox.checked;
-      const yearPrefix = yearInput.value.trim();
-
-      // Button is disabled until one of these is chosen
-      if (!file && !shouldCreateSkins) return;
-
-      showRunning(file ? 'Applying your styles…' : 'Creating base skins…');
+    /**
+     * The Figma styles step: base skins, then the file's styles, then save.
+     * cfg: { file, shouldCreateSkins, yearPrefix }
+     * Returns { ok, saved, stopReason, screen }. `screen` is what the dialog
+     * shows when this is the only step; ok is false when later steps
+     * shouldn't run (stopReason says why).
+     */
+    async function runFigma(cfg) {
+      const file = cfg.file;
+      const shouldCreateSkins = cfg.shouldCreateSkins;
+      const yearPrefix = cfg.yearPrefix;
 
       try {
         // ==================== CREATE BASE SKINS (if enabled) ====================
@@ -2622,13 +3130,17 @@ ${S} .cpt-badge-error {
         // Skin creation only: Done reloads so the new skins show up
         if (!file) {
           log('--- No Figma file selected - skin creation only ---');
-          showSummary(
-            skinsCreated > 0
-              ? 'Base skins were created. Click Done to reload Design Center and see them.'
-              : 'No new skins were created.',
-            skinsCreated > 0
-          );
-          return;
+          return {
+            ok: true,
+            saved: false,
+            screen: {
+              kind: 'summary',
+              detail: skinsCreated > 0
+                ? 'Base skins were created. Click Done to reload Design Center and see them.'
+                : 'No new skins were created.',
+              reload: skinsCreated > 0
+            }
+          };
         }
 
         updateProgress('Parsing Figma JSON…');
@@ -2982,6 +3494,41 @@ ${S} .cpt-badge-error {
           }
         }
 
+        // ==================== APPLY MEGA MENU WRAPPER ====================
+        // Main Navigation > Mega Menu Wrapper (MenuStyles[5]): the background goes in the Color
+        // field, the corner radius and shadow in its advanced styles. The plugin builds the CSS.
+        // Older exports don't have this entry, so a missing one is only noted in the console.
+        const megaMenuNode = (figmaJson.children || []).find(c => c && c.name === 'mega-menu');
+        if (megaMenuNode) {
+          log('--- Mega Menu Wrapper (MenuStyles[5]) ---');
+          if (megaMenuNode.background) {
+            const setResult = setColorToMenuStyle(5, 'BackgroundColor', megaMenuNode.background);
+            if (setResult.success) {
+              log(`"mega-menu" → Mega Menu Wrapper: BackgroundColor ${megaMenuNode.background}`, 'success');
+              totalApplied++;
+            } else {
+              log(`"mega-menu" → Mega Menu Wrapper background: Failed - ${setResult.reason}`, 'error');
+              totalFailed++;
+            }
+          }
+          const css = megaMenuNode.css || {};
+          if (Object.keys(css).length > 0) {
+            const cssResult = setAdvancedCssToMenuStyle(5, css);
+            if (cssResult.success) {
+              log(`"mega-menu" → Mega Menu Wrapper advanced styles: ${cssResult.applied.join('; ')}`, 'success');
+              totalApplied++;
+              if (cssResult.tooLong) {
+                log(`Mega Menu Wrapper advanced styles are ${cssResult.length} characters, over the ${MENU_ADVANCED_STYLES_LIMIT} the server accepts`, 'warning');
+              }
+            } else {
+              log(`"mega-menu" → Mega Menu Wrapper advanced styles: Failed - ${cssResult.reason}`, 'error');
+              totalFailed++;
+            }
+          }
+        } else {
+          log('No "mega-menu" in this export (made before the plugin exported it), Mega Menu Wrapper left as is');
+        }
+
         // ==================== APPLY SECONDARY NAV FONT STYLES ====================
         updateProgress('Applying secondary nav font styles…');
         await tick();
@@ -3055,25 +3602,75 @@ ${S} .cpt-badge-error {
           }
         }
 
+        // ==================== APPLY CONTENT AREA + FEATURE COLUMN ====================
+        // #mainWrapTS gets the interior content row's background, corners and shadow in its fields;
+        // #featureColumn gets the divider at its left edge, desktop only. Older exports (and
+        // designs without a divider) don't have these entries, so a missing one is only noted.
+        const contentAreaNode = (figmaJson.children || []).find(c => c && c.name === 'content-area');
+        const featureColumnNode = (figmaJson.children || []).find(c => c && c.name === 'feature-column');
+        if (contentAreaNode || featureColumnNode) {
+          startGroup('layout');
+          log('--- Content Area + Feature Column (ContainerStyles) ---');
+        }
+        if (contentAreaNode) {
+          const result = setContentAreaFields(contentAreaNode);
+          if (result.success) {
+            log(`"content-area" → #mainWrapTS: ${result.applied.join('; ')}`, 'success');
+            totalApplied++;
+          } else {
+            log(`"content-area" → #mainWrapTS: Failed - ${result.reason}`, 'error');
+            totalFailed++;
+          }
+        } else {
+          log('No "content-area" in this export, #mainWrapTS left as is');
+        }
+        if (featureColumnNode && featureColumnNode.css && featureColumnNode.css['border-left']) {
+          const result = setFeatureColumnDivider(featureColumnNode.css['border-left']);
+          if (result.success) {
+            log(`"feature-column" → #featureColumn advanced styles (${FEATURE_COLUMN_MEDIA}): ${result.applied.join('; ')}`, 'success');
+            totalApplied++;
+          } else {
+            log(`"feature-column" → #featureColumn: Failed - ${result.reason}`, 'error');
+            totalFailed++;
+          }
+        } else {
+          log('No "feature-column" divider in this export, #featureColumn left as is');
+        }
+
         // ==================== SUMMARY & SAVE ====================
         log(`--- Summary: ${totalApplied} applied, ${totalFailed} failed ---`);
         currentGroup = null;
 
         if (totalApplied === 0) {
-          showDone({
+          return {
             ok: false,
-            heading: 'Nothing Applied',
-            title: 'Nothing was applied',
-            detail: 'Nothing in this file matched the theme, so nothing was saved. Check that it’s an export from the CivicPlus Theme Exporter plugin.',
-            reload: skinsCreated > 0
-          });
-          return;
+            saved: false,
+            stopReason: 'Nothing in the Figma file matched the theme, so nothing was saved',
+            screen: {
+              kind: 'done',
+              opts: {
+                ok: false,
+                heading: 'Nothing Applied',
+                title: 'Nothing was applied',
+                detail: 'Nothing in this file matched the theme, so nothing was saved. Check that it’s an export from the CivicPlus Theme Exporter plugin.',
+                reload: skinsCreated > 0
+              }
+            }
+          };
         }
 
         if (typeof saveTheme !== 'function') {
           log('saveTheme() not available - please save manually', 'warning');
-          showSummary('The styles were applied but couldn’t be saved automatically. Save the theme in Design Center to keep them.', false);
-          return;
+          return {
+            ok: false,
+            saved: false,
+            stopReason: 'The Figma styles couldn’t be saved automatically',
+            screen: {
+              kind: 'summary',
+              detail: 'The styles were applied but couldn’t be saved automatically. Save the theme in Design Center to keep them.',
+              reload: false
+            }
+          };
         }
 
         // Auto-save, then show the summary; Done hard-refreshes the page
@@ -3081,69 +3678,568 @@ ${S} .cpt-badge-error {
         await tick();
         log('Saving theme...');
 
-        let saveSettled = false;
-        let saveFallback = null;
-
-        function onSaveComplete() {
-          if (saveSettled) return;
-          saveSettled = true;
-          $(document).off('ajaxComplete', onSaveComplete);
-          clearTimeout(saveFallback);
-          log('Theme saved!');
-          updateProgress('Theme saved. Finishing up…');
-          // Give the server a moment to propagate changes before Done reloads
-          setTimeout(() => {
-            showSummary('Your Figma styles were added to the current theme and saved. Click Done to reload Design Center and see them.', true);
-          }, 2000);
+        let confirmed;
+        try {
+          confirmed = await saveThemeAndWait(SAVE_TIMEOUT_MS);
+        } catch (saveErr) {
+          log(`Save failed: ${saveErr.message}`, 'error');
+          return {
+            ok: false,
+            saved: false,
+            stopReason: `The theme wasn’t saved (${saveErr.message})`,
+            screen: {
+              kind: 'done',
+              opts: {
+                ok: false,
+                heading: 'Save Failed',
+                title: 'The theme wasn’t saved',
+                detail: `${saveErr.message}. The styles are still applied on this page, so try saving the theme from Design Center.`,
+                reload: false
+              }
+            }
+          };
         }
 
-        // Use setTimeout to let the UI update before calling save
-        setTimeout(() => {
-          try {
-            // Listen for AJAX complete to know when save is done
-            $(document).on('ajaxComplete', onSaveComplete);
+        if (!confirmed) {
+          log('Save timeout - showing results anyway', 'warning');
+          return {
+            ok: false,
+            saved: false,
+            stopReason: 'The save didn’t confirm in time',
+            screen: {
+              kind: 'summary',
+              detail: 'The save didn’t confirm in time. Click Done to reload and check that your changes stuck.',
+              reload: true
+            }
+          };
+        }
 
-            // Call saveTheme - this triggers an async AJAX request
-            saveTheme();
-
-            // Fallback in case ajaxComplete doesn't fire (15 seconds)
-            saveFallback = setTimeout(() => {
-              if (saveSettled) return;
-              saveSettled = true;
-              $(document).off('ajaxComplete', onSaveComplete);
-              log('Save timeout - showing results anyway', 'warning');
-              showSummary('The save didn’t confirm in time. Click Done to reload and check that your changes stuck.', true);
-            }, 15000);
-          } catch (saveErr) {
-            saveSettled = true;
-            $(document).off('ajaxComplete', onSaveComplete);
-            log(`Save failed: ${saveErr.message}`, 'error');
-            showDone({
-              ok: false,
-              heading: 'Save Failed',
-              title: 'The theme wasn’t saved',
-              detail: `${saveErr.message}. The styles are still applied on this page, so try saving the theme from Design Center.`,
-              reload: false
-            });
+        log('Theme saved!');
+        updateProgress('Theme saved. Finishing up…');
+        return {
+          ok: true,
+          saved: true,
+          screen: {
+            kind: 'summary',
+            detail: 'Your Figma styles were added to the current theme and saved. Click Done to reload Design Center and see them.',
+            reload: true
           }
-        }, 50);
+        };
 
       } catch (err) {
         log(`Error: ${err.message}`, 'error');
         console.error(TOOL_NAME, err);
         // Base skins are created on the server before the file is read, so they
         // exist even when styling fails — reload so they show up.
-        showDone({
+        return {
           ok: false,
-          heading: 'Error',
-          title: 'Couldn’t apply styles',
-          detail: skinsCreated > 0
-            ? `${err.message}. No styles were applied, but ${skinsCreated} base skin${skinsCreated === 1 ? ' was' : 's were'} already created. Click Done to reload and see them.`
-            : `${err.message}. Nothing was saved.`,
-          reload: skinsCreated > 0
-        });
+          saved: false,
+          stopReason: err.message,
+          screen: {
+            kind: 'done',
+            opts: {
+              ok: false,
+              heading: 'Error',
+              title: 'Couldn’t apply styles',
+              detail: skinsCreated > 0
+                ? `${err.message}. No styles were applied, but ${skinsCreated} base skin${skinsCreated === 1 ? ' was' : 's were'} already created. Click Done to reload and see them.`
+                : `${err.message}. Nothing was saved.`,
+              reload: skinsCreated > 0
+            }
+          }
+        };
       }
+    }
+
+    // ==================== WIZARD (optional later steps) ====================
+    // When this tool is started from the right-click menu, Setup Defaults V2
+    // (and Generate Skins, when it's installed) are loaded alongside it and
+    // register themselves on window. Each one that's there gets a "Then run"
+    // checkbox; checking it adds a step to this dialog. Run then does
+    // Figma styles → Setup Defaults → Generate Skins, saving after each, and
+    // Done reloads the page once at the end.
+
+    const sdEngine = window.CPToolkitSetupDefaults && typeof window.CPToolkitSetupDefaults.run === 'function'
+      ? window.CPToolkitSetupDefaults : null;
+    const gsEngine = window.CPToolkitGenerateSkins && typeof window.CPToolkitGenerateSkins.mountStep === 'function'
+      ? window.CPToolkitGenerateSkins : null;
+
+    const runSdBox = document.getElementById('cp-toolkit-amc-run-sd');
+    const runGsBox = document.getElementById('cp-toolkit-amc-run-gs');
+    const stepsBar = document.getElementById('cp-toolkit-amc-steps');
+    const bodyEl = overlay.querySelector('.cpt-body');
+    const stepEls = {
+      figma: overlay.querySelector('[data-step="figma"]'),
+      gs: overlay.querySelector('[data-step="gs"]'),
+      sd: overlay.querySelector('[data-step="sd"]')
+    };
+    const STEP_NAMES = { figma: 'Figma styles', gs: 'Generate Skins', sd: 'Setup Defaults' };
+
+    document.getElementById('cp-toolkit-amc-chain').hidden = !sdEngine && !gsEngine;
+    document.getElementById('cp-toolkit-amc-run-sd-row').hidden = !sdEngine;
+    document.getElementById('cp-toolkit-amc-run-gs-row').hidden = !gsEngine;
+
+    let stepIndex = 0;
+    let gsStep = null;   // Generate Skins step controller, made on the first visit
+    let sd = null;       // Setup Defaults form controls, made on the first visit
+    let sdFilterEdited = false;
+    const sdUnchecked = new Set();
+
+    // Steps in the order they're shown (the run order differs: see runAllSteps)
+    function activeSteps() {
+      const steps = ['figma'];
+      if (gsEngine && runGsBox.checked) steps.push('gs');
+      if (sdEngine && runSdBox.checked) steps.push('sd');
+      return steps;
+    }
+
+    function plannedBaseNames() {
+      return skinsCheckbox.checked ? baseSkinNames(yearInput.value.trim()) : [];
+    }
+
+    function showStep(index) {
+      const steps = activeSteps();
+      stepIndex = Math.max(0, Math.min(index, steps.length - 1));
+      const key = steps[stepIndex];
+      Object.keys(stepEls).forEach(k => { stepEls[k].hidden = k !== key; });
+
+      stepsBar.hidden = steps.length < 2;
+      stepsBar.innerHTML = '';
+      steps.forEach((k, i) => {
+        const chip = document.createElement('span');
+        chip.textContent = `${i + 1}. ${STEP_NAMES[k]}`;
+        if (i === stepIndex) chip.classList.add('cpt-on');
+        else if (i < stepIndex) chip.classList.add('cpt-past');
+        stepsBar.appendChild(chip);
+      });
+
+      if (key === 'gs') enterGsStep();
+      if (key === 'sd') enterSdStep();
+      cancelBtn.textContent = stepIndex === 0 ? 'Cancel' : 'Back';
+      bodyEl.scrollTop = 0;
+      syncStartEnabled();
+    }
+
+    // Primary button label and whether the current step can go on
+    function syncStartEnabled() {
+      const steps = activeSteps();
+      const key = steps[stepIndex] || 'figma';
+      const last = stepIndex >= steps.length - 1;
+      startBtn.textContent = !last ? 'Next' : (steps.length > 1 ? 'Run All Steps' : 'Apply Colors');
+      if (key === 'figma') {
+        startBtn.disabled = !(fileInput.files.length > 0 || skinsCheckbox.checked);
+      } else if (key === 'gs') {
+        startBtn.disabled = !gsStep || gsStep.chosenRows().length === 0;
+      } else {
+        startBtn.disabled = !sdHasWork();
+      }
+    }
+
+    runSdBox.addEventListener('change', syncStartEnabled);
+    runGsBox.addEventListener('change', syncStartEnabled);
+
+    // ---------- Generate Skins step ----------
+
+    function enterGsStep() {
+      if (!gsStep) {
+        stepEls.gs.innerHTML = `
+          <p class="cpt-intro">Drop the skins JSON from the <strong>CivicPlus Skin Exporter</strong> plugin, then choose what to do with each skin.</p>
+          <p class="cpt-note">Generate Skins runs last, after Setup Defaults, so its styles win where the two overlap.</p>
+          <div class="cpt-gs-mount"></div>
+        `;
+        gsStep = gsEngine.mountStep(stepEls.gs.querySelector('.cpt-gs-mount'), { onChange: syncStartEnabled });
+      }
+      gsStep.setBaseNames(plannedBaseNames());
+    }
+
+    // ---------- Setup Defaults step ----------
+
+    function enterSdStep() {
+      if (!sd) buildSdForm();
+      if (!sdFilterEdited) sd.filter.value = skinsCheckbox.checked ? yearInput.value.trim() : '';
+      renderSdSkins();
+    }
+
+    function buildSdForm() {
+      stepEls.sd.innerHTML = `
+        <p class="cpt-intro">Setup Defaults V2 runs after the Figma styles are saved. Choose what it should change.</p>
+        <div class="cpt-field">
+          <label for="cp-toolkit-amc-sd-filter">Only skins whose names contain</label>
+          <input type="text" id="cp-toolkit-amc-sd-filter" class="cpt-input" placeholder="Any name">
+          <p class="cpt-field-hint">Starts as the base skin prefix. Leave it blank to match every skin.</p>
+        </div>
+        <label class="cpt-check">
+          <input type="checkbox" id="cp-toolkit-amc-sd-setup" checked>
+          <span><strong>Set up the theme</strong><span class="cpt-check-hint">Site, menu, banner and container styles, and each container's default skin</span></span>
+        </label>
+        <div class="cpt-sub" id="cp-toolkit-amc-sd-setup-opts">
+          <label class="cpt-check">
+            <input type="checkbox" id="cp-toolkit-amc-sd-fonts">
+            <span>Keep the Figma font sizes<span class="cpt-check-hint">Body text, h1, h2 and h3</span></span>
+          </label>
+          <label class="cpt-check">
+            <input type="checkbox" id="cp-toolkit-amc-sd-nav">
+            <span>Keep the Figma secondary nav styles<span class="cpt-check-hint">Menu items, sidebar background and menu item backgrounds</span></span>
+          </label>
+          <label class="cpt-check" id="cp-toolkit-amc-sd-color-row">
+            <input type="checkbox" id="cp-toolkit-amc-sd-color">
+            <span>Set secondary navigation colors</span>
+          </label>
+          <div class="cpt-field">
+            <label for="cp-toolkit-amc-sd-overlap">Negative margin on main content (px)</label>
+            <input type="number" min="0" step="1" id="cp-toolkit-amc-sd-overlap" class="cpt-input" placeholder="None">
+          </div>
+          <div class="cpt-field">
+            <label for="cp-toolkit-amc-sd-banner-height">Banner min-height (#bannerSizingTS)</label>
+            <input type="text" id="cp-toolkit-amc-sd-banner-height" class="cpt-input" placeholder="None, e.g. 500px">
+            <p class="cpt-field-hint">Added to its Advanced Styles. Use px, vh, em or %; a number alone is px.</p>
+          </div>
+        </div>
+        <p class="cpt-section-label">Skins to set up</p>
+        <div class="cpt-sd-skins" id="cp-toolkit-amc-sd-skins"></div>
+      `;
+
+      const byId = id => document.getElementById('cp-toolkit-amc-sd-' + id);
+      sd = {
+        filter: byId('filter'),
+        setup: byId('setup'),
+        setupOpts: byId('setup-opts'),
+        fonts: byId('fonts'),
+        nav: byId('nav'),
+        color: byId('color'),
+        colorRow: byId('color-row'),
+        overlap: byId('overlap'),
+        bannerHeight: byId('banner-height'),
+        skins: byId('skins'),
+        preview: []
+      };
+
+      // Figma already set these, so keep them by default when a file is used
+      const hasFigmaFile = fileInput.files.length > 0;
+      sd.fonts.checked = hasFigmaFile;
+      sd.nav.checked = hasFigmaFile;
+      sd.colorRow.hidden = sd.nav.checked;
+
+      sd.filter.addEventListener('input', () => {
+        sdFilterEdited = true;
+        renderSdSkins();
+      });
+      sd.setup.addEventListener('change', () => {
+        sd.setupOpts.hidden = !sd.setup.checked;
+        syncStartEnabled();
+      });
+      sd.nav.addEventListener('change', () => {
+        sd.colorRow.hidden = sd.nav.checked;
+      });
+    }
+
+    // The checklist: every skin each type would pick up, checked unless the user unchecked it
+    function renderSdSkins() {
+      const groupsFound = sdEngine.previewMatches(sd.filter.value.trim(), plannedBaseNames());
+      sd.preview = groupsFound;
+      sd.skins.innerHTML = '';
+
+      groupsFound.forEach(g => {
+        const wrap = document.createElement('div');
+        wrap.className = 'cpt-sd-type';
+        const name = document.createElement('p');
+        name.className = 'cpt-sd-type-name';
+        name.textContent = g.type;
+        if (g.assignOnly) {
+          const note = document.createElement('span');
+          note.className = 'cpt-sd-type-note';
+          note.textContent = ' · used as its container’s default skin, not restyled';
+          name.appendChild(note);
+        }
+        wrap.appendChild(name);
+
+        if (g.skins.length === 0) {
+          const none = document.createElement('p');
+          none.className = 'cpt-sd-none';
+          none.textContent = 'No matching skins';
+          wrap.appendChild(none);
+        }
+
+        g.skins.forEach(s => {
+          const id = g.type + '|' + s.key;
+          const label = document.createElement('label');
+          label.className = 'cpt-check';
+          const box = document.createElement('input');
+          box.type = 'checkbox';
+          box.checked = !sdUnchecked.has(id);
+          box.addEventListener('change', () => {
+            if (box.checked) sdUnchecked.delete(id);
+            else sdUnchecked.add(id);
+            syncStartEnabled();
+          });
+          const text = document.createElement('span');
+          text.textContent = s.name;
+          if (s.planned) {
+            const tag = document.createElement('span');
+            tag.className = 'cpt-tag';
+            tag.textContent = 'new';
+            tag.title = 'Created by this run';
+            text.appendChild(tag);
+          }
+          label.appendChild(box);
+          label.appendChild(text);
+          wrap.appendChild(label);
+        });
+
+        sd.skins.appendChild(wrap);
+      });
+      syncStartEnabled();
+    }
+
+    function sdSelections() {
+      const selections = {};
+      (sd ? sd.preview : []).forEach(g => {
+        selections[g.type] = g.skins.filter(s => !sdUnchecked.has(g.type + '|' + s.key)).map(s => s.key);
+      });
+      return selections;
+    }
+
+    function sdHasWork() {
+      if (!sd) return false;
+      if (sd.setup.checked) return true;
+      const selections = sdSelections();
+      return Object.keys(selections).some(k => selections[k].length > 0);
+    }
+
+    function readSdOptions() {
+      const overlap = parseInt(sd.overlap.value, 10);
+      return {
+        filter: sd.filter.value.trim(),
+        setupTheme: sd.setup.checked,
+        skipFontSizes: sd.fonts.checked,
+        skipSecondaryNav: sd.nav.checked,
+        setSecondaryColor: !sd.nav.checked && sd.color.checked,
+        contentOverlap: isFinite(overlap) && overlap !== 0 ? Math.abs(overlap) : null,
+        bannerMinHeight: sd.bannerHeight.value.trim() || null,
+        // Figma ran first and set the content area's background: Setup Defaults keeps it
+        keepContentBackground: true,
+        selections: sdSelections()
+      };
+    }
+
+    // ---------- Next / Run ----------
+
+    startBtn.addEventListener('click', () => {
+      const steps = activeSteps();
+      const key = steps[stepIndex];
+      if (key === 'figma' && !(fileInput.files.length > 0 || skinsCheckbox.checked)) return;
+      if (key === 'gs') {
+        const problem = gsStep.problem();
+        if (problem) {
+          gsStep.showError(problem);
+          return;
+        }
+      }
+      if (stepIndex < steps.length - 1) {
+        showStep(stepIndex + 1);
+        return;
+      }
+      startRun(steps);
     });
+
+    async function startRun(steps) {
+      const cfg = {
+        file: fileInput.files && fileInput.files[0],
+        shouldCreateSkins: skinsCheckbox.checked,
+        yearPrefix: yearInput.value.trim()
+      };
+
+      // Just this tool: same as it always was
+      if (steps.length === 1) {
+        showRunning(cfg.file ? 'Applying your styles…' : 'Creating base skins…');
+        const outcome = await runFigma(cfg);
+        // Give the server a moment to propagate changes before Done reloads
+        if (outcome.saved) await new Promise(resolve => setTimeout(resolve, 2000));
+        if (outcome.screen.kind === 'summary') showSummary(outcome.screen.detail, outcome.screen.reload);
+        else showDone(outcome.screen.opts);
+        return;
+      }
+
+      // Read every step's choices before the dialog is replaced by the progress card
+      if (steps.indexOf('gs') !== -1) {
+        const problem = gsStep.problem();
+        if (problem) {
+          showStep(steps.indexOf('gs'));
+          gsStep.showError(problem);
+          return;
+        }
+      }
+      const sdOptions = steps.indexOf('sd') !== -1 ? readSdOptions() : null;
+      const gsRows = steps.indexOf('gs') !== -1 ? gsStep.chosenRows() : null;
+      await runAllSteps(cfg, sdOptions, gsRows);
+    }
+
+    /**
+     * Figma styles → Setup Defaults → Generate Skins. Setup Defaults changes
+     * skins, so Generate Skins goes last and its styles win. Each step saves
+     * before the next starts; a step that fails stops the ones after it.
+     */
+    async function runAllSteps(cfg, sdOptions, gsRows) {
+      const total = 1 + (sdOptions ? 1 : 0) + (gsRows ? 1 : 0);
+      let stepNo = 0;
+      const result = { fig: null, sd: null, gs: null, stopped: null };
+
+      function beginStep(name) {
+        stepNo++;
+        progressPrefix = `Step ${stepNo} of ${total} · ${name}: `;
+      }
+
+      showRunning('Running all steps…');
+
+      // 1. Figma styles (and base skins)
+      beginStep('Figma styles');
+      result.fig = await runFigma(cfg);
+      if (!result.fig.ok) result.stopped = { step: 'Figma styles', reason: result.fig.stopReason };
+
+      // The later steps find the base skins by name and need their real IDs,
+      // which they only get when the theme is saved
+      if (!result.stopped && cfg.shouldCreateSkins) {
+        try {
+          if (!result.fig.saved) {
+            updateProgress('Saving the theme so the base skins get their IDs…');
+            const confirmed = await saveThemeAndWait(SAVE_TIMEOUT_MS);
+            if (!confirmed) throw new Error('The save didn’t confirm in time');
+          }
+          updateProgress('Waiting for the base skins to get their IDs…');
+          const waiting = await waitForSkinIds(baseSkinNames(cfg.yearPrefix), 15000);
+          if (waiting.length) {
+            throw new Error(`${waiting.join(', ')} ${waiting.length === 1 ? 'doesn’t' : 'don’t'} have a saved ID yet`);
+          }
+        } catch (e) {
+          console.warn(`${TOOL_NAME} base skin IDs:`, e);
+          result.stopped = { step: 'Figma styles', reason: e.message };
+        }
+      }
+
+      // 2. Setup Defaults
+      if (sdOptions && !result.stopped) {
+        beginStep('Setup Defaults');
+        updateProgress('Applying defaults…');
+        await tick();
+        try {
+          result.sd = await sdEngine.run(sdOptions);
+        } catch (e) {
+          console.warn(`${TOOL_NAME} Setup Defaults error:`, e);
+          result.sd = { error: e && e.message ? e.message : String(e) };
+        }
+        if (result.sd.error) result.stopped = { step: 'Setup Defaults', reason: result.sd.error };
+      }
+
+      // 3. Generate Skins
+      if (gsRows && !result.stopped) {
+        beginStep('Generate Skins');
+        updateProgress('Starting…');
+        try {
+          result.gs = await gsEngine.run(gsRows, msg => updateProgress(msg));
+        } catch (e) {
+          console.warn(`${TOOL_NAME} Generate Skins error:`, e);
+          result.gs = { error: e && e.message ? e.message : String(e) };
+        }
+      }
+
+      progressPrefix = '';
+      showAllStepsDone(sdOptions, gsRows, result);
+    }
+
+    function listNames(names) {
+      const unique = [...new Set(names)];
+      const more = unique.length > 3 ? ` and ${unique.length - 3} more` : '';
+      return unique.slice(0, 3).join(', ') + more;
+    }
+
+    function showAllStepsDone(sdOptions, gsRows, result) {
+      const OK = 'cpt-badge-success';
+      const WARN = 'cpt-badge-warning';
+      const ERR = 'cpt-badge-error';
+      const notRun = () => ({
+        name: 'Not run',
+        meta: `Skipped because ${result.stopped.step} didn’t finish`,
+        cls: WARN,
+        label: 'Skipped'
+      });
+      const sections = [];
+
+      const figRows = groupRows();
+      sections.push({
+        title: 'Figma styles',
+        rows: figRows.length ? figRows : [result.fig.ok
+          ? { name: 'Figma styles', meta: 'Nothing to apply', cls: WARN, label: 'No changes' }
+          : { name: 'Figma styles', meta: result.fig.stopReason, cls: ERR, label: 'Errors' }]
+      });
+
+      if (sdOptions) {
+        let rows = [];
+        if (!result.sd) {
+          rows.push(notRun());
+        } else if (result.sd.error) {
+          rows.push({ name: 'Setup Defaults', meta: result.sd.error, cls: ERR, label: 'Errors' });
+        } else if (!result.sd.madeChanges) {
+          rows.push({ name: 'Setup Defaults', meta: 'Nothing was chosen, so nothing changed', cls: WARN, label: 'No changes' });
+        } else {
+          if (sdOptions.setupTheme) {
+            rows.push({ name: 'Theme setup', meta: 'Site, menu, banner and container styles', cls: OK, label: 'Applied' });
+          }
+          const styled = result.sd.skins.filter(s => !s.assignOnly).map(s => s.name);
+          const assigned = result.sd.skins.filter(s => s.assignOnly).map(s => s.name);
+          rows.push({
+            name: 'Skins',
+            meta: styled.length ? listNames(styled) : 'No skins were restyled',
+            title: styled.length > 3 ? [...new Set(styled)].join(', ') : '',
+            cls: styled.length ? OK : WARN,
+            label: styled.length ? `${new Set(styled).size} set up` : 'None'
+          });
+          if (assigned.length) {
+            rows.push({ name: 'Container default only', meta: listNames(assigned), cls: OK, label: 'Applied' });
+          }
+        }
+        sections.push({ title: 'Setup Defaults', rows: rows });
+      }
+
+      if (gsRows) {
+        let rows;
+        if (!result.gs) {
+          rows = [notRun()];
+        } else if (result.gs.error) {
+          rows = [{ name: 'Generate Skins', meta: result.gs.error, cls: ERR, label: 'Errors' }];
+        } else {
+          rows = result.gs.chosen.map(r => ({
+            name: r.displayName || (r.mode === 'base' ? r.baseName : r.mode === 'update' ? r.skin.name : r.name),
+            meta: r.result.meta,
+            cls: r.result.status === 'ok' ? OK : r.result.status === 'partial' ? WARN : ERR,
+            label: r.result.label
+          }));
+        }
+        sections.push({ title: 'Generate Skins', rows: rows });
+      }
+
+      const anyFailed = !!result.stopped || sections.some(sec => sec.rows.some(r => r.cls === ERR));
+      const anythingSaved = result.fig.saved || skinsCreated > 0 ||
+        !!(result.sd && result.sd.saved) ||
+        !!(result.gs && (result.gs.changed > 0 || result.gs.createdCount > 0));
+
+      let detail;
+      if (result.stopped) detail = `${result.stopped.reason}. The steps after it didn’t run. `;
+      else if (anyFailed) detail = 'Some changes couldn’t be made (details are in the browser console). ';
+      else detail = 'Every step was saved. ';
+      detail += anythingSaved ? 'Click Done to reload Design Center and see the changes.' : 'Nothing was saved.';
+
+      showDone({
+        ok: !anyFailed,
+        heading: anyFailed ? 'Completed with Errors' : 'All Steps Finished',
+        title: result.stopped ? `Stopped at ${result.stopped.step}` :
+          anyFailed ? 'Finished with errors' : `${sections.length} steps finished`,
+        detail: detail,
+        reload: anythingSaved,
+        sections: sections
+      });
+    }
+
+    showStep(0);
 
     return overlay;
   }

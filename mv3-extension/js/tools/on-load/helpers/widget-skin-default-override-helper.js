@@ -16,6 +16,24 @@
   // Skins created by "Copy Skin" that haven't been saved yet.
   var copiedUnsavedSkins = [];
 
+  // The default override values for a brand-new widget skin. Exposed so tools
+  // that create skins themselves (e.g. Generate Skins) apply the same defaults.
+  function applyNewSkinDefaults(skin) {
+    if (skin && skin.Components && skin.Components[0]) {
+      skin.Components[0].FontSize = null;
+      skin.Components[0].TextAlignment = 0;
+    }
+    if (skin && skin.Components && skin.Components[13]) {
+      var paddingEms = { Value: '0.5', Unit: '0' };
+      skin.Components[13].PaddingTop = paddingEms;
+      skin.Components[13].PaddingLeft = paddingEms;
+      skin.Components[13].PaddingBottom = paddingEms;
+      skin.Components[13].PaddingRight = paddingEms;
+    }
+  }
+
+  window.CPToolkitApplyNewSkinDefaults = applyNewSkinDefaults;
+
   // Watch for clicks on Create Skin vs Copy Skin
   // "Add Widget Skin" opens a name input, then "Create Skin" (a.createNew) actually creates it
   // "Copy Widget Skin" opens a name input, then "Copy Skin" (a.createCopy) actually creates it
@@ -272,17 +290,7 @@
           var shouldSetDefaults = confirm("[CP Toolkit] Overriding Default New Widget Skin Options\n\nClick Cancel if you are copying a skin, or if you don't want to override the default new skin options. Click OK to override the default new skin options.");
           if (shouldSetDefaults) {
             console.log('[CP Toolkit](' + toolName + ') Overriding defaults.');
-            if (this.Components && this.Components[0]) {
-              this.Components[0].FontSize = null;
-              this.Components[0].TextAlignment = 0;
-            }
-            if (this.Components && this.Components[13]) {
-              var paddingEms = { Value: '0.5', Unit: '0' };
-              this.Components[13].PaddingTop = paddingEms;
-              this.Components[13].PaddingLeft = paddingEms;
-              this.Components[13].PaddingBottom = paddingEms;
-              this.Components[13].PaddingRight = paddingEms;
-            }
+            applyNewSkinDefaults(this);
           } else {
             console.log('[CP Toolkit](' + toolName + ') Not overriding defaults.');
           }

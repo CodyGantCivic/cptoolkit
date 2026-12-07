@@ -90,10 +90,16 @@
 (function() {
   'use strict';
 
-  console.log('[CP Toolkit] Setup Defaults V2 starting...');
+  // Apply Figma Styles loads this file "engine only" so it can run Setup
+  // Defaults as one step of its wizard: the functions are registered on
+  // window.CPToolkitSetupDefaults and no prompts are shown.
+  const engineOnly = !!window.__cpToolkitEngineOnly;
+
+  console.log('[CP Toolkit] Setup Defaults V2 ' + (engineOnly ? 'loading for Apply Figma Styles...' : 'starting...'));
 
   // Safety check: Verify we're on the Theme Manager page with DesignCenter available
   if (typeof DesignCenter === 'undefined' || !DesignCenter.themeJSON) {
+    if (engineOnly) return;
     alert('[CP Toolkit] Error: DesignCenter is not available.\n\nThis tool must be run on the Theme Manager page.');
     console.error('[CP Toolkit] Setup Defaults V2 - DesignCenter not found');
     return;
@@ -102,6 +108,7 @@
   // Safety check: Verify jQuery is available (needed for container selectors)
   // Use window.$ to avoid temporal dead zone issues with the const declaration below
   if (typeof window.$ === 'undefined' && typeof window.jQuery === 'undefined') {
+    if (engineOnly) return;
     alert('[CP Toolkit] Error: jQuery is not available.\n\nPlease ensure you are on a CivicPlus page.');
     console.error('[CP Toolkit] Setup Defaults V2 - jQuery not found');
     return;
@@ -147,11 +154,19 @@
 
   let madeChanges = false;
   const stat = DesignCenter.recordStatus;
-  const ws = DesignCenter.themeJSON.WidgetSkins;
-  const ss = DesignCenter.themeJSON.SiteStyles;
-  const cs = DesignCenter.themeJSON.ContainerStyles;
-  const ms = DesignCenter.themeJSON.MenuStyles;
-  const bs = DesignCenter.themeJSON.BannerStyles;
+  let ws, ss, cs, ms, bs;
+
+  // Read the theme arrays at the moment of use. When Apply Figma Styles runs
+  // this as a later step, the theme has been changed and saved since this
+  // file was loaded.
+  function refreshThemeRefs() {
+    ws = DesignCenter.themeJSON.WidgetSkins;
+    ss = DesignCenter.themeJSON.SiteStyles;
+    cs = DesignCenter.themeJSON.ContainerStyles;
+    ms = DesignCenter.themeJSON.MenuStyles;
+    bs = DesignCenter.themeJSON.BannerStyles;
+  }
+  refreshThemeRefs();
 
   function copyStyles(to, from, debug = false) {
     if (to === null || from === null || typeof to !== "object" || typeof from !== "object") {
@@ -257,8 +272,15 @@
     };
   }
 
+  // Module color i (1-13). The color field on the page comes first: Apply
+  // Figma Styles fills those fields, and when it runs this as a later step the
+  // page hasn't been reloaded, so AllColors can still hold the old colors.
   function getColor(i) {
-    return DesignCenter.themeJSON.ModuleStyle.AllColors[i - 1];
+    const field = document.getElementById("Module_Color" + i);
+    if (field && field.value) return field.value;
+    const moduleStyle = DesignCenter.themeJSON.ModuleStyle;
+    if (moduleStyle["Color" + i]) return moduleStyle["Color" + i];
+    return moduleStyle.AllColors[i - 1];
   }
 
   // Declare variables that will be set by user prompts
@@ -266,6 +288,8 @@
   // Variables for skipping styles that would override Figma colors (from apply-module-colors.js)
   let skipFigmaFontSizes = false;
   let skipFigmaSecondaryNav = false;
+  // Set by the Apply Figma Styles chain: keep the #mainWrapTS background Figma just set
+  let keepContentBackground = false;
 
   function setupSiteStyles() {
     if (!shouldSetupTheme) {
@@ -404,8 +428,18 @@ padding-right: 10px;
     /* MMWrapper */
     ms[5].RecordStatus = stat.Modified;
     DesignCenter.themeJSON.MegaMenuWidthReference = 1;
+    // Merge instead of replacing: Apply Figma Styles runs first and puts the mega menu's
+    // border-radius / box-shadow here. Only a top-level "padding" declaration is replaced.
+    const megaMenuMisc = (ms[5].MiscellaneousStyles || "")
+      .replace(/(^|[;}\s])padding\s*:[^;{}]*;?/gi, (match, before, offset, text) => {
+        const prefix = text.slice(0, offset);
+        const depth = (prefix.match(/{/g) || []).length - (prefix.match(/}/g) || []).length;
+        return depth > 0 ? match : before;
+      })
+      .replace(/\n\s*\n/g, "\n")
+      .trim();
     ms[5] = copyStyles(ms[5], {
-      MiscellaneousStyles: "padding: 1.5em;"
+      MiscellaneousStyles: "padding: 1.5em;" + (megaMenuMisc ? "\n" + megaMenuMisc : "")
     });
 
     /* Secondary Wrapper - Always set SubMenuType for accordions */
@@ -508,16 +542,46 @@ padding-right: 10px;
     return item;
   }
 
-  // Add a max-width without wiping any styles already on the container.
-  function addMaxWidth(existing, width) {
-    const text = typeof existing === "string" ? existing : "";
-    if (/(^|[;\s])max-width\s*:/i.test(text)) return text;
-    if (!text.trim()) return "max-width: " + width + ";";
-    const base = text.replace(/\s+$/, "");
-    return base + (/;$/.test(base) ? "" : ";") + "\nmax-width: " + width + ";";
+  // "500" → "500px"; "60vh", "32em" etc. are kept. Anything else → null.
+  function cssLength(value) {
+    const text = String(value == null ? "" : value).trim().replace(/;+$/, "").trim();
+    if (!text) return null;
+    if (/^\d+(\.\d+)?$/.test(text)) return text + "px";
+    if (/^\d+(\.\d+)?(px|em|rem|vh|vw|%)$/i.test(text)) return text;
+    return null;
   }
 
-  function setupContainerStyles() {
+  // Set one declaration in a container's Advanced Styles without wiping the rest
+  // (e.g. the border-radius Apply Figma Styles puts on #mainWrapTS).
+  // Only the container's own rule is touched: the text before the first "}"
+  // (anything after it breaks out into other selectors or media queries).
+  // An existing declaration of that property there is replaced, otherwise one is added.
+  function setDeclaration(existing, property, value) {
+    const text = typeof existing === "string" ? existing : "";
+    const cut = text.indexOf("}");
+    let head = cut === -1 ? text : text.slice(0, cut);
+    const tail = cut === -1 ? "" : text.slice(cut);
+    const rule = property + ": " + value + ";";
+    const existingRule = new RegExp("(^|[;\\s])" + property.replace(/-/g, "\\-") + "\\s*:[^;\\n]*;?", "i");
+
+    if (existingRule.test(head)) {
+      head = head.replace(existingRule, (match, before) => before + rule);
+    } else if (!head.trim()) {
+      head = rule + (tail ? "\n" : "");
+    } else {
+      const trimmed = head.replace(/\s+$/, "");
+      head = trimmed + (/;$/.test(trimmed) ? "" : ";") + "\n" + rule + (tail ? "\n" : "");
+    }
+    return head + tail;
+  }
+
+  function setMinHeight(existing, height) {
+    return setDeclaration(existing, "min-height", height);
+  }
+
+  // getContentOverlap() and getBannerMinHeight() are only called when the
+  // theme is being set up
+  function setupContainerStyles(getContentOverlap, getBannerMinHeight) {
     function itemIsContainer(item, id) {
       return item.ContentContainerID === containerIdOnPage(id);
     }
@@ -526,15 +590,25 @@ padding-right: 10px;
       return;
     }
     madeChanges = true;
-    let contentOverlap = prompt("Negative margin on main content (px)?");
+    let contentOverlap = getContentOverlap ? getContentOverlap() : null;
     if (!contentOverlap) contentOverlap = null;
     if (contentOverlap < 0) contentOverlap = -contentOverlap;
+    let bannerMinHeight = null;
+    if (getBannerMinHeight) {
+      const answer = getBannerMinHeight();
+      bannerMinHeight = cssLength(answer);
+      if (answer && !bannerMinHeight) {
+        console.warn(`[CP Toolkit] Setup Defaults V2 - "${answer}" isn't a height like 500px or 60vh, so the banner min-height was skipped`);
+      }
+    }
 
     cs.forEach((item, i) => {
       if (itemIsContainer(item, "#mainWrapTS")) {
         cs[i] = copyContainerStyles(item, {
-          BackgroundColor: "#fff",
-          MiscellaneousStyles: contentOverlap === null ? cs[i].MiscellaneousStyles : `margin-top: -${contentOverlap}px;`
+          BackgroundColor: keepContentBackground && item.BackgroundColor ? item.BackgroundColor : "#fff",
+          MiscellaneousStyles: contentOverlap === null
+            ? cs[i].MiscellaneousStyles
+            : setDeclaration(cs[i].MiscellaneousStyles, "margin-top", `-${contentOverlap}px`)
         });
       } else if (itemIsContainer(item, "#bannerContainerTS")) {
         cs[i] = copyContainerStyles(item, {
@@ -542,7 +616,8 @@ padding-right: 10px;
         });
       } else if (itemIsContainer(item, "#bannerSizingTS")) {
         cs[i] = copyContainerStyles(item, {
-          ...getSpacingValues("Padding", [null, null, contentOverlap, null], "px")
+          ...getSpacingValues("Padding", [null, null, contentOverlap, null], "px"),
+          ...(bannerMinHeight ? { MiscellaneousStyles: setMinHeight(item.MiscellaneousStyles, bannerMinHeight) } : {})
         });
       } else if (itemIsContainer(item, "#bannerContentTS")) {
         cs[i] = copyContainerStyles(item, {
@@ -556,7 +631,6 @@ padding-right: 10px;
         });
       } else if (itemIsContainer(item, "#searchTS")) {
         cs[i] = copyContainerStyles(item, {
-          MiscellaneousStyles: addMaxWidth(item.MiscellaneousStyles, "415px"),
           DefaultWidgetSkinID: skinMap.Search.skinIDs[0] || skinMap.Default.skinIDs[0] || 0
         });
       } else if (itemIsContainer(item, "#sidebarContainer1TS") || itemIsContainer(item, "#sidebarContainer2TS")) {
@@ -650,7 +724,9 @@ padding-bottom: 3.25em;
     }).join("\n");
   }
 
-  const viewAllStyles = {
+  // A function so the module color is read when a skin is styled, not when
+  // this file is loaded (Apply Figma Styles may change the colors in between).
+  const viewAllStyles = () => ({
     ...getSpacingValues("Padding", [0.75, 2]),
     LinkNormalMiscellaneousStyles: `\
 background-color: ${getColor(3)};
@@ -663,7 +739,7 @@ margin: 1.25em auto;`,
     LinkVisitedColor: "#fff",
     LinkNormalUnderlined: false,
     LinkHoverUnderlined: true
-  };
+  });
 
   function setupDefaultSkin(skin) {
     /* Wrapper */
@@ -676,7 +752,7 @@ margin: 1.25em auto;`,
     skin.Components[4] = copyStyles(skin.Components[4], ss[3]);
 
     /* View All */
-    skin.Components[9] = copyStyles(skin.Components[9], viewAllStyles);
+    skin.Components[9] = copyStyles(skin.Components[9], viewAllStyles());
 
     /* Tab */
     skin.Components[13] = copyStyles(skin.Components[13], {
@@ -751,7 +827,7 @@ height: 0;`,
     skin.Components[4] = copyStyles(skin.Components[4], ss[4]);
 
     /* View All */
-    skin.Components[9] = copyStyles(skin.Components[9], viewAllStyles);
+    skin.Components[9] = copyStyles(skin.Components[9], viewAllStyles());
 
     /* Calendar Header */
     skin.Components[16] = copyStyles(skin.Components[16], {
@@ -934,6 +1010,14 @@ background-color: ${getColor(6) || "#333"};
 `
     });
 
+    /* Item — the byline text: centered, in the site's body font. Colors and
+       font size are left alone (Generate Skins sets them from Figma). */
+    skin.Components[3] = copyStyles(skin.Components[3], {
+      FontFamily: ss[0].FontFamily,
+      FontVariant: ss[0].FontVariant,
+      TextAlignment: 3 /* 3 is centered */
+    });
+
     /* Item Link — the "CivicPlus" anchor inside the byline text */
     skin.Components[7] = copyStyles(skin.Components[7], {
       LinkNormalUnderlined: true,
@@ -1018,63 +1102,201 @@ background-color: ${getColor(6) || "#333"};
   };
 
   // ============================================
+  // Engine (shared by the prompts below and Apply Figma Styles)
+  // ============================================
+
+  function nameMatchesType(name, filterText, skinType) {
+    const lower = String(name || "").toLowerCase();
+    if (lower.indexOf(filterText) === -1) return false;
+    return skinType.matching.some(m => lower.indexOf(m) !== -1);
+  }
+
+  /**
+   * Run every step with the given choices. Questions are left to the caller:
+   *   opts.pickSkin(skin, typeName, assignOnly) decides each skin that matches a type
+   *   opts.getContentOverlap() and opts.getBannerMinHeight() are called only
+   *   when the theme is being set up
+   * Returns { madeChanges, report, skins: [{ name, type, assignOnly }] }.
+   */
+  function applyDefaults(opts) {
+    refreshThemeRefs();
+    Object.keys(skinMap).forEach(k => { skinMap[k].skinIDs = []; });
+    madeChanges = false;
+
+    filter = String(opts.filter || "").toLowerCase();
+    shouldSetupTheme = !!opts.setupTheme;
+    skipFigmaFontSizes = shouldSetupTheme && !!opts.skipFontSizes;
+    skipFigmaSecondaryNav = shouldSetupTheme && !!opts.skipSecondaryNav;
+    keepContentBackground = !!opts.keepContentBackground;
+    // Secondary colors are only set when the Figma secondary nav isn't kept
+    setSecondaryColor = !skipFigmaSecondaryNav && !!opts.setSecondaryColor;
+
+    const pickedSkins = [];
+
+    // Setup theme styles
+    setupSiteStyles();
+    setupMenuStyles();
+    setupBannerStyles();
+
+    // Process widget skins
+    for (const skinName of Object.keys(skinMap)) {
+      const skinType = skinMap[skinName];
+      for (let i = 0; i < ws.length; i++) {
+        const skin = ws[i];
+        if (!nameMatchesType(skin.Name, filter, skinType)) continue;
+        if (!opts.pickSkin(skin, skinName, !skinType.fn)) continue;
+
+        skinType.skinIDs.push(skin.WidgetSkinID);
+        if (skinType.fn) {
+          // Assign-only types (no fn) are remembered but their styles are left alone
+          ws[i] = skinType.fn(skin);
+          ws[i].RecordStatus = stat.Modified;
+        }
+        madeChanges = true;
+        pickedSkins.push({ name: skin.Name, type: skinName, assignOnly: !skinType.fn });
+      }
+    }
+
+    // Setup container styles (after skins, so skinIDs are populated)
+    setupContainerStyles(opts.getContentOverlap, opts.getBannerMinHeight);
+
+    const report = shouldSetupTheme ? containerSkinReport() : "";
+    if (report) console.log("[CP Toolkit] Default Widget Skin by container:\n" + report);
+
+    return { madeChanges, report, skins: pickedSkins };
+  }
+
+  function isDeletedSkin(skin) {
+    return stat && stat.Deleted !== undefined && skin.RecordStatus === stat.Deleted;
+  }
+
+  /**
+   * The skins each type would pick up, for the checklist in Apply Figma Styles.
+   * plannedNames are skins that will exist by the time this runs (the base
+   * skins Apply Figma Styles is about to create). Each skin has a `key` that
+   * run() accepts in opts.selections.
+   */
+  function previewMatches(filterText, plannedNames) {
+    refreshThemeRefs();
+    const f = String(filterText || "").toLowerCase();
+    const existingNames = {};
+    ws.forEach(s => {
+      if (s.Name && !isDeletedSkin(s)) existingNames[s.Name.toLowerCase()] = true;
+    });
+
+    return Object.keys(skinMap).map(typeName => {
+      const skinType = skinMap[typeName];
+      const skins = [];
+      ws.forEach(s => {
+        if (!s.Name || isDeletedSkin(s) || !nameMatchesType(s.Name, f, skinType)) return;
+        skins.push({ key: "id:" + s.WidgetSkinID, name: s.Name, planned: false });
+      });
+      (plannedNames || []).forEach(name => {
+        if (existingNames[name.toLowerCase()] || !nameMatchesType(name, f, skinType)) return;
+        skins.push({ key: "name:" + name.toLowerCase(), name: name, planned: true });
+      });
+      return { type: typeName, assignOnly: !skinType.fn, skins: skins };
+    });
+  }
+
+  // Wait for the CMS save request to finish (same approach as Generate Skins)
+  function waitForSave() {
+    return new Promise(resolve => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        resolve();
+      };
+      jQ(document).one("ajaxStop", () => setTimeout(finish, 1000));
+      setTimeout(finish, 20000);
+    });
+  }
+
+  /**
+   * Run Setup Defaults without prompts and save.
+   * opts: { filter, setupTheme, skipFontSizes, skipSecondaryNav, setSecondaryColor,
+   *         contentOverlap, bannerMinHeight, keepContentBackground,
+   *         selections: { [typeName]: [keys from previewMatches] } }
+   * Returns { madeChanges, report, skins, saved, error }.
+   */
+  async function runWithOptions(opts) {
+    const selections = opts.selections || {};
+    const result = applyDefaults({
+      filter: opts.filter,
+      setupTheme: opts.setupTheme,
+      skipFontSizes: opts.skipFontSizes,
+      skipSecondaryNav: opts.skipSecondaryNav,
+      keepContentBackground: opts.keepContentBackground,
+      setSecondaryColor: opts.setSecondaryColor,
+      getContentOverlap: () => opts.contentOverlap,
+      getBannerMinHeight: () => opts.bannerMinHeight,
+      pickSkin: (skin, typeName) => {
+        const keys = selections[typeName] || [];
+        return keys.indexOf("id:" + skin.WidgetSkinID) !== -1 ||
+          keys.indexOf("name:" + String(skin.Name || "").toLowerCase()) !== -1;
+      }
+    });
+
+    if (!result.madeChanges) return Object.assign(result, { saved: false });
+    if (typeof saveTheme !== 'function') {
+      return Object.assign(result, { saved: false, error: "saveTheme isn't available, so the changes weren't saved" });
+    }
+    const saved = waitForSave();
+    saveTheme();
+    await saved;
+    console.log('[CP Toolkit] Setup Defaults V2 - Theme saved');
+    return Object.assign(result, { saved: true });
+  }
+
+  window.CPToolkitSetupDefaults = {
+    previewMatches: previewMatches,
+    run: runWithOptions
+  };
+
+  if (engineOnly) {
+    console.log('[CP Toolkit] Setup Defaults V2 ready for Apply Figma Styles');
+    return;
+  }
+
+  // ============================================
   // Main Execution Flow
   // ============================================
 
   // User prompts
-  filter = prompt("String to filter skins by? ");
-  filter = !filter ? "" : filter.toLowerCase();
+  let filterAnswer = prompt("String to filter skins by? ");
+  filterAnswer = !filterAnswer ? "" : filterAnswer.toLowerCase();
 
-  shouldSetupTheme = confirm("Setup theme?");
+  const setupAnswer = confirm("Setup theme?");
+  let skipFontSizesAnswer = false;
+  let skipSecondaryNavAnswer = false;
 
   // Ask if user wants to skip styles that would override Figma colors (from apply-figma-styles.js)
-  if (shouldSetupTheme && confirm("Skip styles that would override Figma colors?\n\nClick OK if you used 'Apply Figma Styles' tool.\nClick Cancel to apply all default styles.")) {
-    skipFigmaFontSizes = confirm("Skip font sizes?\n\n• Normal Text (body)\n• Headline (h1)\n• Subhead 1 (h2)\n• Subhead 2 (h3)\n\nClick OK to preserve Figma font sizes.\nClick Cancel to apply default sizes.");
-    skipFigmaSecondaryNav = confirm("Skip secondary nav styles?\n\n• Secondary nav menu items (colors, fonts, padding)\n• Sidebar container background (#siteSidebarTS)\n• Menu item background colors (MiscellaneousStyles)\n\nClick OK to preserve Figma styles.\nClick Cancel to apply default styles.");
+  if (setupAnswer && confirm("Skip styles that would override Figma colors?\n\nClick OK if you used 'Apply Figma Styles' tool.\nClick Cancel to apply all default styles.")) {
+    skipFontSizesAnswer = confirm("Skip font sizes?\n\n• Normal Text (body)\n• Headline (h1)\n• Subhead 1 (h2)\n• Subhead 2 (h3)\n\nClick OK to preserve Figma font sizes.\nClick Cancel to apply default sizes.");
+    skipSecondaryNavAnswer = confirm("Skip secondary nav styles?\n\n• Secondary nav menu items (colors, fonts, padding)\n• Sidebar container background (#siteSidebarTS)\n• Menu item background colors (MiscellaneousStyles)\n\nClick OK to preserve Figma styles.\nClick Cancel to apply default styles.");
   }
 
   // Only ask about secondary colors if not skipping Figma secondary nav
-  setSecondaryColor = !skipFigmaSecondaryNav && confirm("Set secondary navigation colors? ");
+  const secondaryColorAnswer = !skipSecondaryNavAnswer && confirm("Set secondary navigation colors? ");
 
-  // Setup theme styles
-  setupSiteStyles();
-  setupMenuStyles();
-  setupBannerStyles();
+  const result = applyDefaults({
+    filter: filterAnswer,
+    setupTheme: setupAnswer,
+    skipFontSizes: skipFontSizesAnswer,
+    skipSecondaryNav: skipSecondaryNavAnswer,
+    setSecondaryColor: secondaryColorAnswer,
+    pickSkin: (skin, typeName, assignOnly) => assignOnly
+      ? confirm(`Detected '${skin.Name}' as ${typeName} widget skin. Click OK to use it as the default skin for its container (its styles are not changed).`)
+      : confirm(`Detected '${skin.Name}' as ${typeName} widget skin. Click OK to override its settings.`),
+    getContentOverlap: () => prompt("Negative margin on main content (px)?"),
+    getBannerMinHeight: () => prompt("Min-height on the banner (#bannerSizingTS)?\n\ne.g. 500px or 60vh. A number alone is px. Leave blank to skip.")
+  });
 
-  // Process widget skins
-  for (const skinName of Object.keys(skinMap)) {
-    const skinType = skinMap[skinName];
-    for (let i = 0; i < ws.length; i++) {
-      const skin = ws[i];
-      for (const matchElem of skinType.matching) {
-        if (skin.Name.toLowerCase().indexOf(filter) !== -1 && skin.Name.toLowerCase().indexOf(matchElem) !== -1) {
-          if (!skinType.fn) {
-            // Assign-only type: remember the skin, leave its styles alone.
-            if (confirm(`Detected '${skin.Name}' as ${skinName} widget skin. Click OK to use it as the default skin for its container (its styles are not changed).`)) {
-              skinType.skinIDs.push(skin.WidgetSkinID);
-              madeChanges = true;
-            }
-          } else if (confirm(`Detected '${skin.Name}' as ${skinName} widget skin. Click OK to override its settings.`)) {
-            skinType.skinIDs.push(skin.WidgetSkinID);
-            ws[i] = skinType.fn(skin);
-            ws[i].RecordStatus = stat.Modified;
-            madeChanges = true;
-          }
-
-          break;
-        }
-      }
-    }
-  }
-
-  // Setup container styles (after skins, so skinIDs are populated)
-  setupContainerStyles();
-
-  const skinReport = shouldSetupTheme ? containerSkinReport() : "";
-  if (skinReport) console.log("[CP Toolkit] Default Widget Skin by container:\n" + skinReport);
+  const skinReport = result.report;
 
   // Save or cancel
-  if (madeChanges && confirm((skinReport ? "Default Widget Skin by container:\n" + skinReport + "\n\n" : "") + "Save changes? ")) {
+  if (result.madeChanges && confirm((skinReport ? "Default Widget Skin by container:\n" + skinReport + "\n\n" : "") + "Save changes? ")) {
     if (typeof saveTheme === 'function') {
       saveTheme();
       console.log('[CP Toolkit] Setup Defaults V2 - Theme saved successfully');

@@ -14,6 +14,34 @@ const CURRENT_VERSION = chrome.runtime.getManifest().version;
 // In-memory cache for performance (will be repopulated from storage if needed)
 let loadedTools = {};
 
+// Private tools: a folder git ignores, so it is never in the repo or in the
+// store build. A developer who has it (a clone of a private repo) gets its
+// tools in the right-click menu: private-tools/tools.json lists them in the
+// same format as data/on-demand-tools.json, and their files sit next to it.
+// Everyone else has no such folder and sees nothing different.
+const PRIVATE_TOOLS_DIR = 'private-tools';
+
+async function loadPrivateToolDefinitions() {
+  try {
+    const response = await fetch(chrome.runtime.getURL(`${PRIVATE_TOOLS_DIR}/tools.json`));
+    if (!response.ok) return {};
+    const definitions = await response.json();
+    return definitions && typeof definitions === 'object' ? definitions : {};
+  } catch (err) {
+    // No private-tools folder: the normal case
+    return {};
+  }
+}
+
+// The packaged file a tool runs from, or null for a private tool whose file
+// name isn't a plain "name.js" in its folder
+function toolFilePath(tool) {
+  if (tool.privateTool) {
+    return /^[\w.-]+\.js$/.test(tool.file || '') ? `${PRIVATE_TOOLS_DIR}/${tool.file}` : null;
+  }
+  return `js/tools/on-demand/${tool.file}`;
+}
+
 /**
  * Get tool metadata - checks memory cache first, then chrome.storage.local
  * This ensures tools work even after service worker restarts
@@ -45,6 +73,55 @@ async function getToolMetadata(toolName) {
   } catch (err) {
     console.error(`[CP Toolkit] Storage error loading "${toolName}":`, err);
     return null;
+  }
+}
+
+/**
+ * Load a tool's companions into the page before the tool itself. A companion
+ * is an on-demand tool whose entry says "companionOf": "<tool name>". It is
+ * loaded "engine only" (window.__cpToolkitEngineOnly is set while it loads),
+ * so it registers its functions for the tool to call and shows no UI of its
+ * own. Apply Figma Styles uses this to run Setup Defaults V2 as a wizard step.
+ * A disabled or missing companion is skipped; the tool then leaves that step out.
+ */
+async function injectCompanions(tabId, toolName) {
+  let registry = {};
+  try {
+    const stored = await chrome.storage.local.get([STORAGE_KEY, 'cp-toolkit-disabled-od-tools']);
+    registry = Object.assign({}, stored[STORAGE_KEY] || {}, loadedTools);
+    const disabled = stored['cp-toolkit-disabled-od-tools'] || {};
+    const companions = Object.values(registry).filter((t) =>
+      t && t.companionOf === toolName && !disabled[t.name] && /^[\w.-]+\.js$/.test(t.file || '')
+    );
+    if (companions.length === 0) return;
+
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      func: () => { window.__cpToolkitEngineOnly = true; }
+    });
+    try {
+      for (const companion of companions) {
+        try {
+          await chrome.scripting.executeScript({
+            target: { tabId },
+            files: [toolFilePath(companion)],
+            world: 'MAIN'
+          });
+        } catch (err) {
+          console.warn(`[CP Toolkit] Couldn't load "${companion.name}" for "${toolName}":`, err);
+        }
+      }
+    } finally {
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        world: 'MAIN',
+        func: () => { delete window.__cpToolkitEngineOnly; }
+      });
+    }
+  } catch (err) {
+    // The tool still runs; it just won't offer the companion steps
+    console.warn(`[CP Toolkit] Couldn't load companions for "${toolName}":`, err);
   }
 }
 
@@ -173,6 +250,18 @@ async function buildContextMenus() {
     }
 
     const toolDefinitions = await response.json();
+
+    // Add private tools (see PRIVATE_TOOLS_DIR). A built-in tool's name always wins.
+    const privateDefinitions = await loadPrivateToolDefinitions();
+    for (const name of Object.keys(privateDefinitions)) {
+      if (toolDefinitions[name]) {
+        console.warn(`[CP Toolkit] Private tool "${name}" has the same name as a built-in tool; skipped`);
+        continue;
+      }
+      toolDefinitions[name] = Object.assign({}, privateDefinitions[name], { privateTool: true });
+      console.log(`[CP Toolkit] Private tool found: "${name}"`);
+    }
+
     const toolNames = Object.keys(toolDefinitions);
 
     // Load disabled on-demand tools list
@@ -188,7 +277,9 @@ async function buildContextMenus() {
         file: toolDef.file,
         urlPatterns: toolDef.urlPatterns,
         help: toolDef.help,
-        helpPages: toolDef.helpPages
+        helpPages: toolDef.helpPages,
+        companionOf: toolDef.companionOf,
+        privateTool: toolDef.privateTool === true
       };
     });
 
@@ -316,10 +407,15 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   }
 
   try {
+    const toolPath = toolFilePath(tool);
+    if (!toolPath) throw new Error(`"${tool.file}" isn't a valid file name for a private tool`);
+
+    await injectCompanions(tab.id, tool.name);
+
     // Use external file injection (CSP-compliant)
     await chrome.scripting.executeScript({
       target: { tabId: tab.id },
-      files: [`js/tools/on-demand/${tool.file}`],
+      files: [toolPath],
       world: 'MAIN'
     });
     

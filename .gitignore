@@ -11,3 +11,6 @@ AGENTS.md
 relay-server/
 .mcp.json
 .codex-tmp/
+
+# Private tools (a separate private repo cloned here; never in this repo or the store build)
+mv3-extension/private-tools/
